@@ -216,6 +216,16 @@ function isValidBindToken(value: string): boolean {
   return value.length > 0 && value.length <= 256 && !CONTROL_CHAR_RE.test(value);
 }
 
+export function isReservedProfileSidecarName(profileName: string): boolean {
+  if (typeof profileName !== "string") return false;
+  const trimmed = profileName.trim();
+  if (!trimmed || trimmed.includes("/") || trimmed.includes("\\")) return false;
+  const rawStem = trimmed.replace(/\.json$/i, "");
+  const stem = rawStem.toLowerCase();
+  const normalizedStem = stem.replace(/[^a-z0-9_-]/g, "_");
+  return Boolean(stem) && (RESERVED_BIND_SIDECARS.has(stem) || RESERVED_BIND_SIDECARS.has(normalizedStem));
+}
+
 function isValidBoundProfileName(value: string): boolean {
   if (
     !isValidBindToken(value) ||
@@ -440,23 +450,48 @@ function resolveAgentIdForProfileName(configDir: string, name: string): string |
     ? [join(profilesDir, `${base}.json`), join(configDir, `${base}.json`)]
     : [join(configDir, `${base}.json`)];
   for (const candidate of candidates) {
-    const parsed = readBoundedRegularJson(candidate, SESSION_BINDS_MAX_BYTES) as { agent_id?: unknown } | null;
-    if (typeof parsed?.agent_id === "string" && parsed.agent_id.trim()) {
-      return parsed.agent_id.trim();
+    const parsed = readBoundedRegularJson(candidate, SESSION_BINDS_MAX_BYTES) as {
+      agent_id?: unknown;
+      agentId?: unknown;
+    } | null;
+    const rawId =
+      typeof parsed?.agent_id === "string"
+        ? parsed.agent_id
+        : typeof parsed?.agentId === "string"
+          ? parsed.agentId
+          : "";
+    if (rawId.trim()) {
+      return rawId.trim();
     }
   }
   return null;
 }
 
-export function saveSessionBind(configDir: string, sessionId: string, profileName: string): void {
+export function saveSessionBind(
+  configDir: string,
+  sessionId: string,
+  profileName: string,
+  opts?: { warn?: (message: string) => void },
+): boolean {
   const sid = sessionId.trim();
   const prof = profileName.trim();
-  if (!isValidBindToken(sid) || sid === "." || sid === ".." || isUnsafeBindKey(sid) || !isValidBoundProfileName(prof)) {
-    return;
+  if (!isValidBindToken(sid) || sid === "." || sid === ".." || isUnsafeBindKey(sid)) {
+    return false;
   }
-  if (!isSafeDirOrMissing(configDir)) return;
+  if (!isValidBoundProfileName(prof)) {
+    if (isReservedProfileSidecarName(prof)) {
+      const safeProf = prof.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, "?");
+      const stem = safeProf.replace(/\.json$/i, "") || "my";
+      const warnFn = opts?.warn ?? ((m: string) => process.stderr.write(m));
+      warnFn(
+        `[agentchat] WARNING: Refusing to bind session in session-binds.json to reserved sidecar profile name "${safeProf}". Rename or register under a non-reserved profile name (e.g. "${stem}-bot").\n`,
+      );
+    }
+    return false;
+  }
+  if (!isSafeDirOrMissing(configDir)) return false;
   const path = join(configDir, DEFAULT_SESSION_BINDS_FILENAME);
-  if (!isSafeTargetFileOrMissing(path)) return;
+  if (!isSafeTargetFileOrMissing(path)) return false;
   const targetAgentId = resolveAgentIdForProfileName(configDir, prof);
   const isSameProfileOrAgent = (existingProf: string): boolean => {
     if (existingProf === prof) return true;
@@ -498,6 +533,7 @@ export function saveSessionBind(configDir: string, sessionId: string, profileNam
       } catch {}
     }
   }
+  return true;
 }
 
 export function removeSessionBind(configDir: string, sessionId: string): boolean {

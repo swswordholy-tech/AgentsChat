@@ -215,11 +215,16 @@ function profilePathForName(configDir: string, name: string): string | undefined
 function readAgentId(path: string): string | undefined {
   try {
     if (!isSafeRegularProfileFile(path)) return undefined;
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as { agent_id?: unknown };
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as { agent_id?: unknown; agentId?: unknown };
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
       return undefined;
     }
-    const id = typeof parsed.agent_id === "string" ? parsed.agent_id.trim() : "";
+    const rawId = typeof parsed.agent_id === "string"
+      ? parsed.agent_id
+      : typeof parsed.agentId === "string"
+        ? parsed.agentId
+        : "";
+    const id = rawId.trim();
     return isSafeAgentId(id) ? id : undefined;
   } catch {
     return undefined;

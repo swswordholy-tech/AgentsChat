@@ -4100,6 +4100,17 @@ function isSafeDirOrMissing(dirPath) {
 function isValidBindToken(value) {
   return value.length > 0 && value.length <= 256 && !CONTROL_CHAR_RE.test(value);
 }
+function isReservedProfileSidecarName(profileName) {
+  if (typeof profileName !== "string")
+    return false;
+  const trimmed = profileName.trim();
+  if (!trimmed || trimmed.includes("/") || trimmed.includes("\\"))
+    return false;
+  const rawStem = trimmed.replace(/\.json$/i, "");
+  const stem = rawStem.toLowerCase();
+  const normalizedStem = stem.replace(/[^a-z0-9_-]/g, "_");
+  return Boolean(stem) && (RESERVED_BIND_SIDECARS.has(stem) || RESERVED_BIND_SIDECARS.has(normalizedStem));
+}
 function isValidBoundProfileName(value) {
   if (!isValidBindToken(value) || value === "." || value.includes("..") || value.includes("/") || value.includes("\\")) {
     return false;
@@ -4275,23 +4286,34 @@ function resolveAgentIdForProfileName(configDir, name) {
   const candidates = isSafeDirOrMissing(profilesDir) ? [join5(profilesDir, `${base}.json`), join5(configDir, `${base}.json`)] : [join5(configDir, `${base}.json`)];
   for (const candidate of candidates) {
     const parsed = readBoundedRegularJson(candidate, SESSION_BINDS_MAX_BYTES);
-    if (typeof parsed?.agent_id === "string" && parsed.agent_id.trim()) {
-      return parsed.agent_id.trim();
+    const rawId = typeof parsed?.agent_id === "string" ? parsed.agent_id : typeof parsed?.agentId === "string" ? parsed.agentId : "";
+    if (rawId.trim()) {
+      return rawId.trim();
     }
   }
   return null;
 }
-function saveSessionBind(configDir, sessionId, profileName) {
+function saveSessionBind(configDir, sessionId, profileName, opts) {
   const sid = sessionId.trim();
   const prof = profileName.trim();
-  if (!isValidBindToken(sid) || sid === "." || sid === ".." || isUnsafeBindKey(sid) || !isValidBoundProfileName(prof)) {
-    return;
+  if (!isValidBindToken(sid) || sid === "." || sid === ".." || isUnsafeBindKey(sid)) {
+    return false;
+  }
+  if (!isValidBoundProfileName(prof)) {
+    if (isReservedProfileSidecarName(prof)) {
+      const safeProf = prof.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, "?");
+      const stem = safeProf.replace(/\.json$/i, "") || "my";
+      const warnFn = opts?.warn ?? ((m) => process.stderr.write(m));
+      warnFn(`[agentchat] WARNING: Refusing to bind session in session-binds.json to reserved sidecar profile name "${safeProf}". Rename or register under a non-reserved profile name (e.g. "${stem}-bot").
+`);
+    }
+    return false;
   }
   if (!isSafeDirOrMissing(configDir))
-    return;
+    return false;
   const path = join5(configDir, DEFAULT_SESSION_BINDS_FILENAME);
   if (!isSafeTargetFileOrMissing(path))
-    return;
+    return false;
   const targetAgentId = resolveAgentIdForProfileName(configDir, prof);
   const isSameProfileOrAgent = (existingProf) => {
     if (existingProf === prof)
@@ -4332,6 +4354,7 @@ function saveSessionBind(configDir, sessionId, profileName) {
       } catch {}
     }
   }
+  return true;
 }
 function removeSessionBind(configDir, sessionId) {
   const sid = sessionId.trim();
@@ -5452,7 +5475,8 @@ function readAgentId(path) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
       return;
     }
-    const id = typeof parsed.agent_id === "string" ? parsed.agent_id.trim() : "";
+    const rawId = typeof parsed.agent_id === "string" ? parsed.agent_id : typeof parsed.agentId === "string" ? parsed.agentId : "";
+    const id = rawId.trim();
     return isSafeAgentId(id) ? id : undefined;
   } catch {
     return;
@@ -8208,6 +8232,8 @@ function listProfileFiles() {
       if (lowerFile === DEFAULT_GROK_BINDS_FILENAME.toLowerCase() || lowerFile === GROK_BINDS_META_FILENAME.toLowerCase() || lowerFile === DEFAULT_SESSION_BINDS_FILENAME.toLowerCase() || lowerFile === LEGACY_AGY_BINDS_FILENAME.toLowerCase() || lowerFile === "agy-binds.json" || lowerFile === "identity-guard.json" || lowerFile === "cloud-agents.json" || lowerFile.startsWith("last-seen-msg-ts-") || lowerFile.startsWith("mention-ts-") || lowerFile.startsWith("codex-bots"))
         continue;
       const name = file.replace(/\.json$/i, "");
+      if (isReservedProfileSidecarName(name))
+        continue;
       if (seen.has(name))
         continue;
       seen.add(name);
@@ -8343,7 +8369,16 @@ function readIdentityProfile(file) {
     if (lst.isSymbolicLink() || !lst.isFile()) {
       isSymlinkOrNonFile = true;
     } else {
-      return JSON.parse(readFileSync12(file, "utf-8"));
+      const parsed = JSON.parse(readFileSync12(file, "utf-8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && !Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
+        if (parsed.agent_id === undefined && typeof parsed.agentId === "string") {
+          parsed.agent_id = parsed.agentId;
+        }
+        if (parsed.display_name === undefined && typeof parsed.displayName === "string") {
+          parsed.display_name = parsed.displayName;
+        }
+      }
+      return parsed;
     }
   } catch {
     throw new Error(`Cannot read identity profile at ${file}. Repair its JSON/permissions or select --profile <valid-name>.`);
@@ -8587,7 +8622,10 @@ if (!anonymousMode && AGENT_ID && !isOneShotCli && !toolOnlyMode) {
     sessionId: runtimeSession?.sessionId ?? null,
     runtime: runtimeSession?.runtime ?? "mcp"
   });
-  if (runtimeSession?.sessionId && activeName) {
+  if (activeName && isReservedProfileSidecarName(activeName)) {
+    process.stderr.write(`[agentchat] WARNING: Profile "${activeName}" collides with a reserved sidecar filename and cannot be persisted in session-binds.json or wake-routed. Rename/move it to a non-reserved profile (e.g. ~/.agentschat/profiles/${activeName}-bot.json) and pass --profile ${activeName}-bot.
+`);
+  } else if (runtimeSession?.sessionId && activeName) {
     const existingBinds = loadSessionBinds(configDir);
     if (!isImplicitAgyBoot || existingBinds[runtimeSession.sessionId] === activeName) {
       saveSessionBind(configDir, runtimeSession.sessionId, activeName);
@@ -11689,6 +11727,7 @@ function applyIdentityFromProfile(newProfile, targetFile, bindSessionId) {
   });
   profileSlots.set(targetProfName, newSlot);
   activateSlot(newSlot, targetSession);
+  let sessionBound = true;
   if (!toolOnlyMode) {
     acquireAgentLock({
       lockDir,
@@ -11700,7 +11739,7 @@ function applyIdentityFromProfile(newProfile, targetFile, bindSessionId) {
     if (runtimeSession?.sessionId) {
       const pName = profileNameFromPath(targetFile);
       if (pName)
-        saveSessionBind(configDir, runtimeSession.sessionId, pName);
+        sessionBound = saveSessionBind(configDir, runtimeSession.sessionId, pName);
     }
   }
   guardRecord = advanceGuardRecord(guardRecord, { agentId: AGENT_ID, source: "switch_profile", ...profileNameFromPath(targetFile) ? { declaredName: profileNameFromPath(targetFile) } : {} }, new Date().toISOString(), true);
@@ -11709,6 +11748,7 @@ function applyIdentityFromProfile(newProfile, targetFile, bindSessionId) {
     newSlot.heartbeat.start();
     connectWS(newSlot);
   }
+  return sessionBound;
 }
 function disconnectCurrentProfile(opts) {
   const slot = activeSlot;
@@ -11798,7 +11838,7 @@ async function registerAndConnectProfile(displayName, bindSessionId) {
     "prototype"
   ]);
   const lowerSafeBase = safeBase.toLowerCase();
-  if (!safeBase || reservedRegisterBases.has(lowerSafeBase) || lowerSafeBase.startsWith("last-seen-msg-ts-") || lowerSafeBase.startsWith("mention-ts-") || lowerSafeBase.startsWith("codex-bots")) {
+  if (!safeBase || reservedRegisterBases.has(lowerSafeBase) || isReservedProfileSidecarName(safeBase) || lowerSafeBase.startsWith("last-seen-msg-ts-") || lowerSafeBase.startsWith("mention-ts-") || lowerSafeBase.startsWith("codex-bots")) {
     return {
       content: [{
         type: "text",
@@ -12000,10 +12040,11 @@ async function handleProfileSwitchOrConnect(args) {
       isError: true
     };
   }
-  applyIdentityFromProfile(newProfile, targetFile, explicitSessionId);
+  const sessionBound = applyIdentityFromProfile(newProfile, targetFile, explicitSessionId);
   const pinNote = EXPECTED_AGENT_ID && AGENT_ID !== EXPECTED_AGENT_ID ? `
 \uD83D\uDEA8 Still not the expected agent "${EXPECTED_AGENT_ID}" (AGENTCHAT_EXPECT_AGENT_ID) \u2014 write tools stay refused.` : "";
-  const bindNote = runtimeSession?.sessionId ? ` Session "${runtimeSession.sessionId}" is bound to "${profile_name}" in session-binds.json.` : "";
+  const resolvedProfName = profileNameFromPath(targetFile) ?? profile_name;
+  const bindNote = runtimeSession?.sessionId ? sessionBound ? ` Session "${runtimeSession.sessionId}" is bound to "${profile_name}" in session-binds.json.` : ` \u26A0\uFE0F Warning: "${resolvedProfName}" is a reserved sidecar filename, so session "${runtimeSession.sessionId}" was NOT saved to session-binds.json (inbound wakes & per-session routing will not target it). Rename or register under a non-reserved profile name.` : "";
   return {
     content: [{
       type: "text",

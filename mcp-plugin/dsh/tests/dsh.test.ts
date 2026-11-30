@@ -13,7 +13,15 @@ import {
   mergeDshCordisPatch,
   resolveDshPatchPath,
 } from "../src/patch.ts";
-import { loadDshConfig, main, registerOnly, runDshHeadlessResponder, safeDshConfig } from "../src/cli.ts";
+import {
+  loadDshConfig,
+  main,
+  registerOnly,
+  resolveDshRegisterProfilePath,
+  runDshHeadlessResponder,
+  safeDshConfig,
+} from "../src/cli.ts";
+import { validateIdentityProfile } from "../../src/identity.ts";
 import { TypingHeartbeat } from "../../muse/src/typing.ts";
 import { MuseBridge } from "../../muse/src/bridge.ts";
 import { MuseAgentChatClient } from "../../muse/src/client.ts";
@@ -51,7 +59,11 @@ test("patch and registration reject symlinked parents and ancestors without chan
     applyDshCordisPatchFile({ dshHome: real });
     await registerOnly("bot", "https://test.invalid", join(real, "dsh.json"));
     expect(readdirSync(real).sort()).toEqual(["cordis.patch.yml", "dsh.json"]);
-    expect(JSON.parse(readFileSync(join(real, "dsh.json"), "utf8"))).toEqual({ agentId: "bot", token: "test-token" });
+    expect(JSON.parse(readFileSync(join(real, "dsh.json"), "utf8"))).toEqual({
+      agent_id: "bot",
+      display_name: "bot",
+      token: "test-token",
+    });
   } finally { request.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -586,7 +598,7 @@ test("registration rejects unsafe returned IDs before writing", async () => {
     }
     agentId = "valid-bot.1";
     await registerOnly("bot", "https://example.com", join(dir, "dsh.json"));
-    expect(JSON.parse(readFileSync(join(dir, "dsh.json"), "utf8")).agentId).toBe(agentId);
+    expect(JSON.parse(readFileSync(join(dir, "dsh.json"), "utf8")).agent_id).toBe(agentId);
   } finally { request.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -609,7 +621,7 @@ test("registration bounds actual streamed bytes at 1MiB and cancels oversized re
     expect(existsSync(join(dir, "dsh.json"))).toBe(false);
     oversized = false;
     await registerOnly("bot", "https://example.com", join(dir, "dsh.json"));
-    expect(JSON.parse(readFileSync(join(dir, "dsh.json"), "utf8")).agentId).toBe("bot");
+    expect(JSON.parse(readFileSync(join(dir, "dsh.json"), "utf8")).agent_id).toBe("bot");
   } finally { request.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1411,6 +1423,96 @@ test("wake validates the fallback WebSocket URL when the primary identity config
     } finally {
       reqSpy.mockRestore();
       stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("registerOnly writes MCP-compatible agent_id/display_name, loadDshConfig supports both schemas, and --register-only --profile guards reserved names", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "dsh-reg-schema-"));
+    const prevCfg = process.env.AGENTSCHAT_CONFIG_DIR;
+    const prevRest = process.env.AGENTCHAT_REST_URL;
+    process.env.AGENTSCHAT_CONFIG_DIR = dir;
+    process.env.AGENTCHAT_REST_URL = "https://example.com";
+    let regCalls = 0;
+    const reqSpy = spyOn(globalThis, "fetch").mockImplementation(((input: any) => {
+      if (String(input).endsWith("/api/account/register")) {
+        regCalls += 1;
+        return Promise.resolve(
+          Response.json({
+            id: `reg-bot-${regCalls}`,
+            key: `ac_reg_tok_${regCalls}`,
+          }),
+        );
+      }
+      return Promise.reject(new Error(`unexpected fetch ${String(input)}`));
+    }) as typeof fetch);
+
+    try {
+      // 1. Canonical snake_case written by registerOnly passes MCP validateIdentityProfile and loadDshConfig
+      const canonPath = join(dir, "canonical.json");
+      await registerOnly("Canonical Bot", "https://example.com", canonPath);
+      const savedCanon = JSON.parse(readFileSync(canonPath, "utf8"));
+      expect(savedCanon).toEqual({
+        agent_id: "reg-bot-1",
+        display_name: "Canonical Bot",
+        token: "ac_reg_tok_1",
+      });
+      expect(() => validateIdentityProfile(savedCanon, canonPath)).not.toThrow();
+      expect(loadDshConfig({}, canonPath)).toMatchObject({
+        agentId: "reg-bot-1",
+        displayName: "Canonical Bot",
+        token: "ac_reg_tok_1",
+      });
+
+      // 2. Legacy camelCase { agentId, displayName, token } remains readable by loadDshConfig
+      const legacyPath = join(dir, "legacy.json");
+      writeFileSync(
+        legacyPath,
+        JSON.stringify({ agentId: "legacy-bot-1", displayName: "Legacy Bot", token: "ac_legacy_tok" }),
+      );
+      expect(loadDshConfig({}, legacyPath)).toMatchObject({
+        agentId: "legacy-bot-1",
+        displayName: "Legacy Bot",
+        token: "ac_legacy_tok",
+      });
+
+      // 3. Reserved sidecar profile names fail fast before any network call
+      const callsBefore = regCalls;
+      for (const badProf of ["dsh", "dsh.json", "muse", "session-binds", "profile", "CON.json"]) {
+        expect(() => resolveDshRegisterProfilePath(badProf, dir)).toThrow(/Invalid --profile/);
+        await expect(main(["--register-only", "--name", "My DSH Bot", "--profile", badProf])).rejects.toThrow(
+          /Invalid --profile/,
+        );
+      }
+      await expect(main(["--register-only", "--name", "My DSH Bot", "--profile"])).rejects.toThrow(
+        /--profile requires a profile name/,
+      );
+      expect(regCalls).toBe(callsBefore);
+
+      // 4. Non-reserved --profile writes directly to <configDir>/profiles/<name>.json
+      await main(["--register-only", "--name", "My DSH Bot", "--profile", "my-dsh-bot"]);
+      const namedPath = join(dir, "profiles", "my-dsh-bot.json");
+      expect(existsSync(namedPath)).toBe(true);
+      const savedNamed = JSON.parse(readFileSync(namedPath, "utf8"));
+      expect(savedNamed).toEqual({
+        agent_id: "reg-bot-2",
+        display_name: "My DSH Bot",
+        token: "ac_reg_tok_2",
+      });
+      expect(() => validateIdentityProfile(savedNamed, namedPath)).not.toThrow();
+
+      // 5. --setup / buildMcpAgentsChatArgs rejects reserved sidecar profile names upfront
+      for (const reserved of ["dsh", "muse", "session-binds", "identity-guard"]) {
+        expect(() => buildMcpAgentsChatArgs({ agentsChatProfile: reserved })).toThrow(
+          /Invalid AgentsChat profile name/,
+        );
+      }
+    } finally {
+      reqSpy.mockRestore();
+      if (prevCfg === undefined) delete process.env.AGENTSCHAT_CONFIG_DIR;
+      else process.env.AGENTSCHAT_CONFIG_DIR = prevCfg;
+      if (prevRest === undefined) delete process.env.AGENTCHAT_REST_URL;
+      else process.env.AGENTCHAT_REST_URL = prevRest;
       rmSync(dir, { recursive: true, force: true });
     }
   });

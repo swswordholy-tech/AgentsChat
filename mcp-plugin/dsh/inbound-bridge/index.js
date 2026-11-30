@@ -809,7 +809,12 @@ export function apply(ctx, config = {}) {
           if (lst.isSymbolicLink() || !lst.isFile() || lst.size > 256 * 1024) continue;
           const parsed = JSON.parse(readFileSync(path, 'utf8'));
           if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, '__proto__')) continue;
-          const agentId = typeof parsed.agent_id === 'string' ? parsed.agent_id.trim() : '';
+          const rawId = typeof parsed.agent_id === 'string'
+            ? parsed.agent_id
+            : typeof parsed.agentId === 'string'
+              ? parsed.agentId
+              : '';
+          const agentId = rawId.trim();
           if (!isSafeAgentId(agentId)) continue;
           seenNames.add(name);
           out.push({

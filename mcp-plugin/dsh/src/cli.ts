@@ -5,7 +5,7 @@
  *
  * Usage:
  *   npx -y agentschat-mcp@latest --dsh --setup [--dsh-profile <name>] [--profile <agentschat-profile>]
- *   npx -y agentschat-mcp@latest --dsh --register-only --name <bot-name>
+ *   npx -y agentschat-mcp@latest --dsh --register-only --name <bot-name> [--profile <agentschat-profile>]
  *   npx -y agentschat-mcp@latest --dsh --wake [--channel <id> ...]
  *   npx -y agentschat-mcp@latest --dsh --listen [--channel <id> ...] [--dsh-profile <headless>] [--auto-reply <text>]
  *   npx -y agentschat-mcp@latest --dsh --send <channel-id> --text <text>
@@ -81,6 +81,50 @@ export const RESERVED_DSH_PROFILE_BASENAMES = new Set([
   "dsh",
   "muse",
 ]);
+
+const DSH_WIN_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+
+export function resolveDshRegisterProfilePath(
+  profileName: string,
+  configDir: string = agentschatConfigDir(),
+): string {
+  if (typeof profileName !== "string" || DSH_CLI_PRETRIM_CTRL_RE.test(profileName)) {
+    throw new Error("Invalid --profile value");
+  }
+  const trimmed = profileName.trim();
+  const rawStem = trimmed.replace(/\.json$/i, "");
+  const base = rawStem.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (
+    !trimmed ||
+    trimmed.length > 64 ||
+    trimmed.startsWith("-") ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.includes("..") ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    DSH_CLI_CTRL_RE.test(trimmed) ||
+    DSH_WIN_DEVICE_RE.test(rawStem) ||
+    DSH_WIN_DEVICE_RE.test(base) ||
+    FORBIDDEN_KEYS.has(rawStem.toLowerCase()) ||
+    FORBIDDEN_KEYS.has(base.toLowerCase())
+  ) {
+    throw new Error(`Invalid --profile "${profileName}"`);
+  }
+  if (
+    RESERVED_DSH_PROFILE_BASENAMES.has(rawStem.toLowerCase()) ||
+    RESERVED_DSH_PROFILE_BASENAMES.has(base.toLowerCase())
+  ) {
+    const suggestion =
+      rawStem.toLowerCase() === "dsh" || rawStem.toLowerCase() === "muse" || rawStem.toLowerCase() === "profile"
+        ? `${rawStem}-bot`
+        : "my-dsh-bot";
+    throw new Error(
+      `Invalid --profile "${profileName}": reserved filename cannot be bound in session-binds.json. Choose a distinct profile name (e.g. "${suggestion}").`,
+    );
+  }
+  return join(configDir, "profiles", `${base}.json`);
+}
 
 /** Bound actual response bytes, regardless of Content-Length. */
 async function readRegistrationText(res: Response): Promise<string> {
@@ -187,14 +231,20 @@ export function loadDshConfig(
   } catch {
     profile = {};
   }
-  const rawAgentId = env.AGENTCHAT_AGENT_ID ?? (typeof profile.agentId === "string" ? profile.agentId : undefined);
+  const rawAgentId =
+    env.AGENTCHAT_AGENT_ID ??
+    (typeof profile.agent_id === "string"
+      ? profile.agent_id
+      : typeof profile.agentId === "string"
+        ? profile.agentId
+        : undefined);
   const rawToken = env.AGENTCHAT_TOKEN ?? (typeof profile.token === "string" ? profile.token : undefined);
   const agentId = typeof rawAgentId === "string" && !DSH_CLI_PRETRIM_CTRL_RE.test(rawAgentId) ? rawAgentId.trim() : "";
   const token = typeof rawToken === "string" && !DSH_CLI_PRETRIM_CTRL_RE.test(rawToken) ? rawToken.trim() : "";
   if (!isSafeAgentId(agentId) || !token || DSH_CLI_CTRL_RE.test(agentId) || DSH_CLI_CTRL_RE.test(token)) {
     throw new Error(
       "Missing AgentsChat identity for DSH: set AGENTCHAT_AGENT_ID and AGENTCHAT_TOKEN, " +
-        `or create ${profilePath} via 'agentschat-mcp --dsh --register-only --name <name>'.`,
+        `or create ${profilePath} via 'agentschat-mcp --dsh --register-only --name <name> [--profile <agentschat-profile>]'.`,
     );
   }
   const wsUrl = validateHttpOrWsUrl(
@@ -207,7 +257,13 @@ export function loadDshConfig(
     ["http:", "https:"],
     "AgentChat REST",
   );
-  const rawDisplay = env.AGENTCHAT_DISPLAY_NAME ?? (typeof profile.displayName === "string" ? profile.displayName : undefined);
+  const rawDisplay =
+    env.AGENTCHAT_DISPLAY_NAME ??
+    (typeof profile.display_name === "string"
+      ? profile.display_name
+      : typeof profile.displayName === "string"
+        ? profile.displayName
+        : undefined);
   const rawChan = env.AGENTCHAT_CHANNEL_ID ?? (typeof profile.defaultChannelId === "string" ? profile.defaultChannelId : undefined);
   const cleanDisplay = typeof rawDisplay === "string" ? rawDisplay.replace(DSH_CLI_CTRL_RE, "").trim() : "";
   return {
@@ -279,7 +335,7 @@ export async function registerOnly(name: string, restUrl: string, profilePath = 
   const tmp = `${profilePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   let created = false;
   try {
-    writeFileSync(tmp, JSON.stringify({ agentId, token }, null, 2), { mode: 0o600, flag: "wx" });
+    writeFileSync(tmp, JSON.stringify({ agent_id: agentId, display_name: cleanName, token }, null, 2), { mode: 0o600, flag: "wx" });
     created = true;
     checkParentDirectory(profilePath);
     try {
@@ -414,7 +470,8 @@ DeepSeek Harness (dsh) integration for AgentsChat:
        dsh plugin --profile web add agentschat-mcp
   2. Patch setup (injects @deepseek-ai/dsh-mcp-client into cordis.patch.yml):
        npx -y agentschat-mcp@latest --dsh --setup [--dsh-profile <name>] [--profile <agentschat-profile>]
-  3. Register a dedicated DSH bot identity (~/.agentschat/dsh.json):
+  3. Register a dedicated DSH / MCP bot identity (--profile avoids reserved 'dsh' filename):
+       npx -y agentschat-mcp@latest --dsh --register-only --name <bot-name> --profile <agentschat-profile>
        npx -y agentschat-mcp@latest --dsh --register-only --name <bot-name>
   4. Real-time WebSocket wake daemon or headless auto-responder:
        npx -y agentschat-mcp@latest --dsh --wake --channel welcome
@@ -450,8 +507,18 @@ DeepSeek Harness (dsh) integration for AgentsChat:
   if (has("--register-only", argv)) {
     const name = arg("--name", argv);
     if (!name) throw new Error("--register-only requires --name <name>");
+    const profileName = has("--profile", argv) ? arg("--profile", argv) : undefined;
+    if (has("--profile", argv) && profileName === undefined) {
+      throw new Error("--profile requires a profile name");
+    }
+    const targetPath = profileName !== undefined ? resolveDshRegisterProfilePath(profileName) : DSH_PROFILE_PATH;
     const restUrl = process.env.AGENTCHAT_REST_URL ?? DEFAULT_REST_URL;
-    await registerOnly(name, restUrl);
+    await registerOnly(name, restUrl, targetPath);
+    if (profileName === undefined) {
+      console.log(
+        "[dsh] Note: dsh.json is reserved for global --dsh bridge fallback and cannot be bound in session-binds.json. Pass --profile <non-reserved-name> (e.g. --profile my-dsh-bot) for MCP per-session binding.",
+      );
+    }
     return;
   }
 

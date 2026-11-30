@@ -21,6 +21,33 @@ const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const DARWIN_ROOT_LINKS = new Set(["/var", "/tmp", "/etc"]);
 const DSH_PATCH_CTRL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 const DSH_PATCH_PRETRIM_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]/;
+const RESERVED_AGENTCHAT_PROFILE_BASENAMES = new Set([
+  "session-binds",
+  "session-binds_meta",
+  "session-binds.meta",
+  "session-binds-meta",
+  "agy-binds",
+  "agy-binds_meta",
+  "agy-binds.meta",
+  "agy-binds-meta",
+  "grok-binds",
+  "grok-binds_meta",
+  "grok-binds.meta",
+  "grok-binds-meta",
+  "agy-session-binds",
+  "agy-session-binds_meta",
+  "agy-session-binds.meta",
+  "agy-session-binds-meta",
+  "identity-guard",
+  "cursor",
+  "read-cursors",
+  "mention-timestamps",
+  "wake-pids",
+  "config",
+  "codex-bots",
+  "dsh",
+  "muse",
+]);
 
 function isAllowedDarwinSystemLink(dirPath: string): boolean {
   if (process.platform !== "darwin" || !DARWIN_ROOT_LINKS.has(dirPath)) return false;
@@ -191,6 +218,16 @@ export function buildMcpAgentsChatArgs(opts: DshPatchOptions = {}): string[] {
       DSH_PATCH_CTRL_RE.test(profile)
     ) {
       throw new Error("Invalid AgentsChat profile name");
+    }
+    const rawStem = profile.replace(/\.json$/i, "").toLowerCase();
+    const normalizedStem = rawStem.replace(/[^a-z0-9_-]/g, "_");
+    if (
+      RESERVED_AGENTCHAT_PROFILE_BASENAMES.has(rawStem) ||
+      RESERVED_AGENTCHAT_PROFILE_BASENAMES.has(normalizedStem)
+    ) {
+      throw new Error(
+        `Invalid AgentsChat profile name "${profile}": reserved sidecar filename cannot be bound in session-binds.json.`,
+      );
     }
     args.push("--profile", profile);
   }

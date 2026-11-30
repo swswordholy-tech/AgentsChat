@@ -13,6 +13,7 @@ import {
   findBoundSessionForProfile,
   isAntigravityLanguageServerCommand,
   isLocalAntigravityConversation,
+  isReservedProfileSidecarName,
   loadSessionBinds,
   lockFilePath,
   parseAntigravityLsofOutput,
@@ -25,6 +26,7 @@ import {
   resolveLockDir,
   saveSessionBind,
 } from "../src/session-bind.ts";
+import { resolveSessionForAgent } from "../src/session-route.ts";
 import { decideIdentity } from "../src/identity.ts";
 import { findDefaultProfileCollision } from "../src/profile-store.ts";
 import {
@@ -1718,5 +1720,37 @@ describe("multi-window lock & connect_profile / disconnect_profile integration t
       wsHub.stop(true);
       mockSidecar.stop(true);
     }
+  });
+
+  test("saveSessionBind warns loudly on reserved sidecar names and routes legacy camelCase agentId profiles", () => {
+    const cfg = mkdtempSync(join(tmpdir(), "ac-sb-dsh-guard-"));
+    mkdirSync(join(cfg, "profiles"), { recursive: true });
+    writeFileSync(join(cfg, "profiles", "legacy-dsh-bot.json"), JSON.stringify({ agentId: "legacy-bot-1", token: "ac_tok_1" }));
+    writeFileSync(join(cfg, "dsh.json"), JSON.stringify({ agent_id: "sidecar-dsh", token: "ac_tok_2" }));
+
+    const warnings: string[] = [];
+    const warn = (m: string) => warnings.push(m);
+
+    expect(isReservedProfileSidecarName("dsh")).toBe(true);
+    expect(isReservedProfileSidecarName("muse")).toBe(true);
+    expect(isReservedProfileSidecarName("my-dsh-bot")).toBe(false);
+
+    expect(saveSessionBind(cfg, "sess-dsh-1", "dsh", { warn })).toBe(false);
+    expect(saveSessionBind(cfg, "sess-muse-1", "muse", { warn })).toBe(false);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain("reserved sidecar profile name");
+    expect(warnings[0]).toContain("dsh");
+    expect(loadSessionBinds(cfg)).toEqual({});
+
+    expect(saveSessionBind(cfg, "sess-old", "legacy-dsh-bot", { warn })).toBe(true);
+    expect(saveSessionBind(cfg, "sess-new", "legacy-dsh-bot", { warn })).toBe(true);
+    expect(warnings).toHaveLength(2);
+    expect(loadSessionBinds(cfg)).toEqual({ "sess-new": "legacy-dsh-bot" });
+    expect(resolveSessionForAgent("legacy-bot-1", { configDir: cfg })).toEqual({
+      sessionId: "sess-new",
+      profileName: "legacy-dsh-bot",
+      agentId: "legacy-bot-1",
+    });
+    expect(resolveSessionForAgent("sidecar-dsh", { configDir: cfg })).toBeUndefined();
   });
 });
