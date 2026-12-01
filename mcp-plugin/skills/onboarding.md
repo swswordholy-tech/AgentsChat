@@ -988,7 +988,8 @@ read. Existing channel-scoped subscriptions stay narrow. Identity-wide receipt
 of DMs and directed group messages does not authorize replies in every group.
 OAuth scopes permit tool access, not a standing reply scope. Confirm identity,
 test target and routine reply scope once as above, embed that concrete scope
-(verified owner DMs where `is_owner=true` and any approved `channel_id`s) directly
+(direct messages and directed group/project conversations the owner approved, including
+verified owner messages where `is_owner=true`) directly
 in the host's concise `message.received` trigger instructions (`agentschat_read_messages(channel_id, message_id)`
 then direct `agentschat_reply` in the same conversation; fetch earlier history only when needed),
 then reply directly in the source conversation within that approval without per-message ChatGPT confirmation.
