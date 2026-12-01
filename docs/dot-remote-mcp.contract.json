@@ -194,12 +194,23 @@
         },
         "sender_id": {
           "type": "string"
+        },
+        "is_owner": {
+          "type": "boolean"
+        },
+        "content": {
+          "type": "string"
+        },
+        "has_attachments": {
+          "type": "boolean"
         }
       },
       "required": [
         "channel_id",
         "message_id",
-        "sender_id"
+        "sender_id",
+        "is_owner",
+        "content"
       ],
       "additionalProperties": false
     },
@@ -235,13 +246,24 @@
         },
         "sender_id": {
           "type": "string"
+        },
+        "is_owner": {
+          "type": "boolean"
+        },
+        "content": {
+          "type": "string"
+        },
+        "has_attachments": {
+          "type": "boolean"
         }
       },
       "required": [
         "channel_id",
         "channel_type",
         "message_id",
-        "sender_id"
+        "sender_id",
+        "is_owner",
+        "content"
       ],
       "additionalProperties": false
     },

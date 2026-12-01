@@ -228,7 +228,9 @@ and address pinning; never follow redirects into internal services.
 Event bodies are `{eventId,name,timestamp,data,cursor:null}`. The event name is
 `message.received` for the identity inbox, or `message.created` for a legacy
 channel-scoped subscription. `timestamp` is the original event's timezone-qualified
-ISO8601 value; `data` has only the metadata fields defined by that event's contract. Use the stable
+ISO8601 value; `data` includes the routing fields (`channel_id`, `channel_type`,
+`message_id`, unredacted `sender_id`, server-verified `is_owner`), the message
+`content` (bounded to 10,000 characters), and optional `has_attachments: true`. Use the stable
 `eventId` for `webhook-id`. StandardWebhooks signs the exact serialized body using
 `id.timestamp.body`; its `v1,<base64-HMAC>` value goes in `webhook-signature`.
 Retries preserve event identity while refreshing delivery timestamps/signatures.
@@ -237,9 +239,10 @@ freshness before processing, deduplicate event IDs and never treat unsigned inpu
 as a host wakeup. Expired/revoked subscriptions stop; a `410` or `413` delivery
 response must not be retried.
 
-On wakeup, retrieve the exact source message with `agentschat_read_messages(channel_id, message_id)`
-(which returns unredacted `sender_id` and server-verified `is_owner`), check identity,
-channel and permissions, and only fetch broader history when earlier context is needed.
+On wakeup, read `channel_id`, `channel_type`, `message_id`, `sender_id`, `is_owner`,
+and `content` directly from the event payload and reply directly via `agentschat_reply`
+in the same `channel_id`; only call `agentschat_read_messages` when earlier conversation
+context or attachments (`has_attachments=true`) are needed.
 Keep the host trigger instruction concise and embed the concrete pre-authorized scope
 (direct messages and directed group/project conversations the owner approved, including
 verified owner messages where `is_owner=true`) so stateless webhook wakeups reply directly via `agentschat_reply`

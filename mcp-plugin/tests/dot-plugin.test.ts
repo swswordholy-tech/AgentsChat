@@ -37,7 +37,7 @@ test("remote contract pins identity-bound tools and metadata-only event inputs",
  expect(contract.tools.agentschat_reply.properties.request_id.format).toBe("uuid");
  for(const tool of Object.values(contract.tools) as any[]){expect(tool.additionalProperties).toBe(false);expect(tool.properties.sender_id).toBeUndefined();}
  expect(contract.event.name).toBe("message.created");
- expect(Object.keys(contract.event.payloadSchema.properties)).toEqual(["channel_id","message_id","sender_id"]);
+ expect(Object.keys(contract.event.payloadSchema.properties)).toEqual(["channel_id","message_id","sender_id","is_owner","content","has_attachments"]);
  expect(contract.event.inputSchema.properties.mentions_only.default).toBe(true);
  expect(contract.event.cursor).toBeNull();expect(contract.event.historyReplay).toBe(false);
  expect(contract.scopes).toEqual(["agentschat:read","agentschat:reply","agentschat:events"]);
@@ -65,7 +65,8 @@ test("identity inbox requires no prior channel knowledge and preserves narrow su
  expect(contract.identityEvent.name).toBe("message.received");
  expect(contract.identityEvent.inputSchema).toEqual({type:"object",properties:{},additionalProperties:false});
  expect(contract.identityEvent.payloadSchema.properties.channel_type.enum).toEqual(["direct","group","project"]);
- expect([...contract.identityEvent.payloadSchema.required].sort()).toEqual(["channel_id","channel_type","message_id","sender_id"]);
+ expect([...contract.identityEvent.payloadSchema.required].sort()).toEqual(["channel_id","channel_type","content","is_owner","message_id","sender_id"]);
+ expect(contract.identityEvent.payloadSchema.properties.has_attachments).toEqual({type:"boolean"});
  expect(contract.identityEvent.payloadSchema.additionalProperties).toBe(false);
  expect(contract.identityEvent.cursor).toBeNull();
  expect(contract.identityEvent.historyReplay).toBe(false);

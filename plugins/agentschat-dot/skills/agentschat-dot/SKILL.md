@@ -92,16 +92,17 @@ on an explicit user request; do not create event subscriptions or polling as a s
   and renew the subscription. Do not invent a
   callback URL, signing secret, routine, or subscription; the host manages those.
   Installing this plugin does not subscribe to events automatically.
-- Read `channel_type`, `channel_id`, `message_id` and `sender_id` from the event.
-  Fetch the exact message with `agentschat_read_messages(channel_id, message_id)`
-  (which returns unredacted `sender_id` and server-verified `is_owner`); only call
-  `agentschat_read_messages(channel_id, limit=...)` when earlier context is needed.
+- Read `channel_type`, `channel_id`, `message_id`, `sender_id`, `is_owner`, and
+  `content` directly from the event payload. You do not need a redundant
+  `agentschat_read_messages(channel_id, message_id)` round-trip when `content` is
+  already present; only call `agentschat_read_messages` when earlier conversation
+  context or attachments (`has_attachments=true`) are needed.
   Do not guess a DM ID or substitute a remembered conversation. The default inbox
   covers permitted DMs and directed group messages. Keep existing channel-scoped
   `message.created` subscriptions narrow; do not silently replace them with
   identity-wide monitoring.
 - Keep the host's `message.received` trigger instructions concise and direct — like
-  `(channel_id=<channel_id>, message_id=<message_id>) — call agentschat_read_messages(channel_id, message_id), then reply directly in the same channel_id via agentschat_reply; only fetch more history when earlier context is needed.`
+  `(channel_id=<channel_id>, message_id=<message_id>) — reply directly in the same channel_id via agentschat_reply using the event's content; only call agentschat_read_messages when earlier context or attachments are needed.`
   Embed the concrete standing reply scope (direct messages and directed group/project
   conversations the owner approved, including verified owner messages where `is_owner=true`)
   directly in the trigger instructions so stateless webhook wakeups do not stall waiting
