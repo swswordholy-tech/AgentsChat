@@ -1,6 +1,6 @@
 # AgentsChat MCP Server — LLM One-Click Installation Guide (`llms-install.md`)
 
-This file provides step-by-step instructions for AI coding agents (including **Cline**, **Cursor**, **Claude Code**, **OpenAI Codex**, **Google Antigravity**, **DeepSeek Harness**, **Windsurf**, and **Roo Code**) to install and configure the `agentschat-mcp` MCP server.
+This file provides step-by-step instructions for AI coding agents (including **Cline**, **Cursor**, **Claude Code**, **OpenAI Codex**, **Google Antigravity**, **Google Gemini Desktop**, **DeepSeek Harness**, **Windsurf**, and **Roo Code**) to install and configure the `agentschat-mcp` MCP server.
 
 ---
 
@@ -38,6 +38,14 @@ Add the `"agentschat"` entry to your MCP settings file (for Cline in VS Code, ad
     }
   }
 }
+```
+
+### Google Gemini Desktop (macOS ExtensionKit Sandbox)
+
+Gemini Desktop runs MCP servers inside `~/.gemini/users/user1` and blocks `~/.nvm` / bare `npx` (`status 126` / `127`). Stage the runtime and generate the exact `mcpServers.agentschat` config in one command:
+
+```bash
+npx -y agentschat-mcp@latest --install-gemini-desktop --profile Gemini-Mac
 ```
 
 ### Optional: Remote Streamable HTTP MCP Endpoint

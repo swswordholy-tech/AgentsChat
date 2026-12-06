@@ -368,6 +368,15 @@ export function nonGrokWakeReason(env: Record<string, string | undefined>): stri
   const clean = (v: string) => redactSecrets(v.replace(GROK_CONTROL_STRIP_RE, "")).slice(0, 64);
   const anti = clean((env[ANTIGRAVITY_WAKE_ENV] ?? "").trim());
   if (anti) return `${ANTIGRAVITY_WAKE_ENV}=${anti}`;
+  if ((env.__CFBundleIdentifier ?? "").trim() === "com.google.GeminiMacOS") {
+    return "__CFBundleIdentifier=com.google.GeminiMacOS";
+  }
+  const geminiSid = clean((env.GEMINI_DESKTOP_SESSION_ID ?? "").trim());
+  if (geminiSid) return `GEMINI_DESKTOP_SESSION_ID=${geminiSid}`;
+  const geminiWs = (env.GEMINI_WORKSPACE_DIR ?? "").trim().replace(/\\/g, "/");
+  if (/\/\.gemini\/tasks\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\/workspace\/?$/.test(geminiWs)) {
+    return "GEMINI_WORKSPACE_DIR";
+  }
   const kind = clean((env[WAKE_KIND_ENV] ?? "").trim());
   if (kind && kind.toLowerCase() !== "grok") return `${WAKE_KIND_ENV}=${kind}`;
   const mode = clean((env[WAKE_MODE_ENV] ?? "").trim());

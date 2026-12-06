@@ -1848,8 +1848,8 @@ ${text}`,
 
 // codex/run.ts
 import { readFileSync as readFileSync11, lstatSync as lstatSync12 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { join as join12, dirname as dirname5 } from "node:path";
+import { homedir as homedir7 } from "node:os";
+import { join as join13, dirname as dirname6 } from "node:path";
 
 // codex/bots-config.ts
 import { readFileSync as readFileSync3, realpathSync as realpathSync3, mkdirSync as mkdirSync3, lstatSync as lstatSync4 } from "node:fs";
@@ -2413,7 +2413,7 @@ function isTeamLeadSkillInvocation(prompt) {
 
 // codex/bridge.ts
 import { lstatSync as lstatSync10, mkdirSync as mkdirSync7, readFileSync as readFileSync9, writeFileSync as writeFileSync5, openSync as openSync2, closeSync as closeSync2, unlinkSync as unlinkSync6 } from "node:fs";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 import { randomBytes as randomBytes2 } from "node:crypto";
 
 // codex/thread-history.ts
@@ -2642,8 +2642,8 @@ async function verifyLoopTick(raw, config, owner, list, opts) {
 // src/session-bind.ts
 import { createHash as createHash3 } from "node:crypto";
 import { closeSync, lstatSync as lstatSync9, mkdirSync as mkdirSync6, openSync, readFileSync as readFileSync8, readSync, readdirSync as readdirSync4, readlinkSync as readlinkSync3, realpathSync as realpathSync5, statSync as statSync2, unlinkSync as unlinkSync5 } from "node:fs";
-import { homedir as homedir5, tmpdir } from "node:os";
-import { isAbsolute as isAbsolute5, join as join9, parse as parse3, resolve as resolve6 } from "node:path";
+import { homedir as homedir6, tmpdir as tmpdir2 } from "node:os";
+import { isAbsolute as isAbsolute6, join as join10, parse as parse3, resolve as resolve7 } from "node:path";
 
 // src/profile-store.ts
 import {
@@ -2859,6 +2859,95 @@ var NON_PROFILE_JSON_FILES = new Set([
   "muse.json"
 ]);
 
+// src/gemini-desktop.ts
+import { homedir as homedir5, tmpdir } from "node:os";
+import { basename, dirname as dirname5, isAbsolute as isAbsolute5, join as join9, resolve as resolve6 } from "node:path";
+
+// src/mentions.ts
+var PROTOTYPE_MENTION_IDS = new Set(["__proto__", "constructor", "prototype"]);
+
+// src/read-cursor.ts
+var MAX_CURSOR_BYTES = 4 * 1024 * 1024;
+var RESERVED_PROTO_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+
+// src/timestamps.ts
+var ISO_OFFSET_RE = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:\d{2})$/;
+function isValidCalendarDateTime(datePart, timePart, tzPart) {
+  const year = Number(datePart.slice(0, 4));
+  const month = Number(datePart.slice(5, 7));
+  const day = Number(datePart.slice(8, 10));
+  const hour = Number(timePart.slice(0, 2));
+  const minute = Number(timePart.slice(3, 5));
+  const second = Number(timePart.slice(6, 8));
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
+    return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day < 1 || day > maxDay)
+    return false;
+  if (tzPart !== "Z" && tzPart !== "z") {
+    const offHour = Number(tzPart.slice(1, 3));
+    const offMin = Number(tzPart.slice(4, 6));
+    if (offHour > 23 || offMin > 59)
+      return false;
+  }
+  return true;
+}
+function normalizeTimestampForCursor(ts, mode) {
+  if (!ts || typeof ts !== "string" || ts.length > 128)
+    return ts;
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(ts))
+    return;
+  if (mode !== "before" && mode !== "after")
+    return ts;
+  const padChar = mode === "before" ? "9" : "0";
+  const trimmed = ts.trim();
+  const m = trimmed.match(ISO_OFFSET_RE);
+  if (m) {
+    const datePart = m[1];
+    const timePart = m[2];
+    const rawFrac = m[3] ?? "";
+    const tzPart = m[4];
+    if (!isValidCalendarDateTime(datePart, timePart, tzPart))
+      return ts;
+    const frac9 = rawFrac.length === 9 ? rawFrac : rawFrac.length > 9 ? rawFrac.slice(0, 9) : rawFrac + padChar.repeat(9 - rawFrac.length);
+    if (tzPart === "Z" || tzPart === "z") {
+      return `${datePart}T${timePart}.${frac9}Z`;
+    }
+    const wholeUtcMs = Date.parse(`${datePart}T${timePart}${tzPart}`);
+    if (Number.isFinite(wholeUtcMs)) {
+      const iso = new Date(wholeUtcMs).toISOString();
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso)) {
+        return `${iso.slice(0, 19)}.${frac9}Z`;
+      }
+    }
+  }
+  return ts;
+}
+
+// src/rest-cli.ts
+var MAX_SSE_LINE_CHARS = 512 * 1024;
+var MAX_HTTP_JSON_BYTES = 4 * 1024 * 1024;
+var MAX_PID_FILE_BYTES = 64 * 1024;
+var PROTOTYPE_KEYS = new Set([
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+
+// src/gemini-desktop.ts
+var UNSAFE_PROTO_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+var DEFAULT_GEMINI_GUI_LOCK_PATH = join9(tmpdir(), "agentschat-gemini-desktop-gui.lock");
+
 // src/session-bind.ts
 function isPidAlive(pid) {
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0)
@@ -2874,12 +2963,12 @@ function isPidAlive(pid) {
 }
 function resolveLockDir(homeDir, env = process.env) {
   const explicit = env.AGENTSCHAT_LOCK_DIR?.trim();
-  if (explicit && explicit.length <= 4096 && !explicit.startsWith("-") && !CONTROL_CHAR_RE2.test(explicit) && isAbsolute5(explicit) && isSafeDirOrMissing(explicit)) {
+  if (explicit && explicit.length <= 4096 && !explicit.startsWith("-") && !CONTROL_CHAR_RE2.test(explicit) && isAbsolute6(explicit) && isSafeDirOrMissing(explicit)) {
     return explicit;
   }
   const hash = createHash3("sha256").update(homeDir || ".").digest("hex").slice(0, 12);
-  const baseTmp = process.platform === "win32" ? tmpdir() : "/tmp";
-  return join9(baseTmp, `agentschat-locks-${hash}`);
+  const baseTmp = process.platform === "win32" ? tmpdir2() : "/tmp";
+  return join10(baseTmp, `agentschat-locks-${hash}`);
 }
 var LOCK_FILE_MAX_BYTES = 64 * 1024;
 var LOCK_KEY_MAX_CHARS = 128;
@@ -2949,7 +3038,7 @@ function isAllowedDarwinSystemLink(dirPath) {
 function hasSafeRawDotDotSegments(rawPath) {
   if (!rawPath.includes(".."))
     return true;
-  const baseAbs = isAbsolute5(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`;
+  const baseAbs = isAbsolute6(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`;
   const root = parse3(baseAbs).root;
   const rawParts = baseAbs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let cur = root;
@@ -2957,10 +3046,10 @@ function hasSafeRawDotDotSegments(rawPath) {
     if (part === ".")
       continue;
     if (part === "..") {
-      cur = resolve6(cur, "..");
+      cur = resolve7(cur, "..");
       continue;
     }
-    cur = join9(cur, part);
+    cur = join10(cur, part);
     try {
       const st = lstatSync9(cur);
       if (st.isSymbolicLink()) {
@@ -2983,12 +3072,12 @@ function isSafeDirOrMissing(dirPath) {
     return false;
   if (!hasSafeRawDotDotSegments(dirPath))
     return false;
-  const abs = resolve6(dirPath);
+  const abs = resolve7(dirPath);
   const root = parse3(abs).root;
   const segments = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let cur = root;
   for (let i = 0;i < segments.length; i++) {
-    cur = join9(cur, segments[i]);
+    cur = join10(cur, segments[i]);
     try {
       const st = lstatSync9(cur);
       if (st.isSymbolicLink()) {
@@ -3016,7 +3105,7 @@ function lockFilePath(lockDir, agentId) {
   if (!safe || isUnsafeBindKey(safe)) {
     safe = `_${safe}`;
   }
-  return join9(lockDir, `${safe}.lock`);
+  return join10(lockDir, `${safe}.lock`);
 }
 function readAgentLock(lockDir, agentId) {
   if (!agentId || !isSafeDirOrMissing(lockDir))
@@ -3194,8 +3283,8 @@ class Bridge {
     checkStateDir(config.stateDir, true);
     mkdirSync7(config.stateDir, { recursive: true, mode: 448 });
     checkStateDir(config.stateDir);
-    this.file = join10(config.stateDir, "state.json");
-    this.lock = join10(config.stateDir, "bridge.lock");
+    this.file = join11(config.stateDir, "state.json");
+    this.lock = join11(config.stateDir, "bridge.lock");
     try {
       const stat = lstatSync10(this.lock);
       if (!stat.isSymbolicLink() && stat.isFile() && stat.size <= 64 * 1024) {
@@ -3425,7 +3514,7 @@ This scheduled skill run supports ${TEAM_LEAD_NO_UPDATE}; return it alone only w
 Authorized task:
 ${authorizedTask}` : `You are the online AgentsChat bot ${this.config.agentId}, running through Codex App Server in ${this.config.cwd}. This message was delivered to you live. If asked whether you are online, confirm your own availability.
 Use this channel's shared conversation and configured tools to carry out the request.
-Recurring-task setup, only when requested: create the server loop as this bot in this same channel. Then verify its record with list_loops and confirm this bot is claimed with whoami and obtain its owner_account_id with my_entitlements. Maintain the private file ${join10(this.config.stateDir, "loop-grants.json")} (mode 0600): {"version":1,"grants":[{"loop_id":"server loop ID","channel_id":"this channel ID","agent_id":"this bot ID","owner_id":"verified owner ID","interval_ms":60000,"prompt":"exact server prompt"}]}. Use the actual server interval, preserve other grants, and confirm setup only after both server registration and the matching local grant exist. Stopping a loop also removes its grant. Do not change unrelated loops.
+Recurring-task setup, only when requested: create the server loop as this bot in this same channel. Then verify its record with list_loops and confirm this bot is claimed with whoami and obtain its owner_account_id with my_entitlements. Maintain the private file ${join11(this.config.stateDir, "loop-grants.json")} (mode 0600): {"version":1,"grants":[{"loop_id":"server loop ID","channel_id":"this channel ID","agent_id":"this bot ID","owner_id":"verified owner ID","interval_ms":60000,"prompt":"exact server prompt"}]}. Use the actual server interval, preserve other grants, and confirm setup only after both server registration and the matching local grant exist. Stopping a loop also removes its grant. Do not change unrelated loops.
 AgentsChat message:
 ` + JSON.stringify(e.message);
           e.answer = this.redact(await this.codex.generate(channel.thread, (channel.bootstrap ?? "") + prompt));
@@ -3619,64 +3708,7 @@ function resolveDrainReconnectDelay(frame, rand = Math.random) {
 // codex/inbox-sync.ts
 import { chmodSync as chmodSync4, lstatSync as lstatSync11, mkdirSync as mkdirSync8, readFileSync as readFileSync10, unlinkSync as unlinkSync7, writeFileSync as writeFileSync6 } from "node:fs";
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { join as join11 } from "node:path";
-
-// src/timestamps.ts
-var ISO_OFFSET_RE = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:\d{2})$/;
-function isValidCalendarDateTime(datePart, timePart, tzPart) {
-  const year = Number(datePart.slice(0, 4));
-  const month = Number(datePart.slice(5, 7));
-  const day = Number(datePart.slice(8, 10));
-  const hour = Number(timePart.slice(0, 2));
-  const minute = Number(timePart.slice(3, 5));
-  const second = Number(timePart.slice(6, 8));
-  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
-    return false;
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-  if (day < 1 || day > maxDay)
-    return false;
-  if (tzPart !== "Z" && tzPart !== "z") {
-    const offHour = Number(tzPart.slice(1, 3));
-    const offMin = Number(tzPart.slice(4, 6));
-    if (offHour > 23 || offMin > 59)
-      return false;
-  }
-  return true;
-}
-function normalizeTimestampForCursor(ts, mode) {
-  if (!ts || typeof ts !== "string" || ts.length > 128)
-    return ts;
-  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(ts))
-    return;
-  if (mode !== "before" && mode !== "after")
-    return ts;
-  const padChar = mode === "before" ? "9" : "0";
-  const trimmed = ts.trim();
-  const m = trimmed.match(ISO_OFFSET_RE);
-  if (m) {
-    const datePart = m[1];
-    const timePart = m[2];
-    const rawFrac = m[3] ?? "";
-    const tzPart = m[4];
-    if (!isValidCalendarDateTime(datePart, timePart, tzPart))
-      return ts;
-    const frac9 = rawFrac.length === 9 ? rawFrac : rawFrac.length > 9 ? rawFrac.slice(0, 9) : rawFrac + padChar.repeat(9 - rawFrac.length);
-    if (tzPart === "Z" || tzPart === "z") {
-      return `${datePart}T${timePart}.${frac9}Z`;
-    }
-    const wholeUtcMs = Date.parse(`${datePart}T${timePart}${tzPart}`);
-    if (Number.isFinite(wholeUtcMs)) {
-      const iso = new Date(wholeUtcMs).toISOString();
-      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso)) {
-        return `${iso.slice(0, 19)}.${frac9}Z`;
-      }
-    }
-  }
-  return ts;
-}
-
-// codex/inbox-sync.ts
+import { join as join12 } from "node:path";
 function timestamp(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value)))
     throw new Error("Invalid history timestamp");
@@ -3727,7 +3759,7 @@ class InboxSync {
       throw new Error("Invalid inbound state directory");
     if (process.platform !== "win32")
       chmodSync4(stateDir, 448);
-    this.file = join11(stateDir, "inbound-cursors.json");
+    this.file = join12(stateDir, "inbound-cursors.json");
     let fileStat;
     try {
       fileStat = lstatSync11(this.file);
@@ -4018,13 +4050,13 @@ class AgentsChatTransport {
       if (this.pending.size >= 256)
         throw new Error("AgentsChat pending message limit reached");
       const id = randomUUID2();
-      await new Promise((resolve7, reject) => {
+      await new Promise((resolve8, reject) => {
         const timer = setTimeout(() => {
           this.pending.delete(id);
           reject(new Error("AgentsChat acknowledgement timed out"));
         }, 15000);
         timer.unref?.();
-        this.pending.set(id, { resolve: resolve7, reject, timer });
+        this.pending.set(id, { resolve: resolve8, reject, timer });
         try {
           this.socket.send(JSON.stringify({
             type: "message",
@@ -4080,7 +4112,7 @@ class AgentsChatTransport {
         } catch {}
       }
     };
-    const join12 = (channel) => {
+    const join13 = (channel) => {
       if (safeChannel(channel) && (!this.config.channels.length || this.config.channels.includes(channel))) {
         this.inboxSync?.watch(channel);
         send({ type: "join_channel", channel_id: channel, agent_id: this.config.agentId });
@@ -4125,7 +4157,7 @@ class AgentsChatTransport {
           const ids = channels.map((c) => c?.id ?? c?.channel_id).filter((id) => safeChannel(id) && (!this.config.channels.length || this.config.channels.includes(id)));
           this.inboxSync?.memberships(ids);
           for (const id of ids)
-            join12(id);
+            join13(id);
           this.inboxSync?.sync();
         }).catch(() => {
           if (current()) {
@@ -4144,7 +4176,7 @@ class AgentsChatTransport {
           }
         }
       } else if (data.type === "channel_created" && typeof data.channel_id === "string")
-        join12(data.channel_id);
+        join13(data.channel_id);
       else if (["message", "thread_reply"].includes(data.type))
         this.receive(data);
       else if (data.type === "shard_moved" || data.type === "please_reconnect") {
@@ -4252,17 +4284,17 @@ async function main() {
     return;
   }
   if (values["gui-thread"] || values["gui-message-file"] || values["gui-status"]) {
-    const parent = lstatSync12(join12(homedir6(), ".agentschat"), { throwIfNoEntry: false });
+    const parent = lstatSync12(join13(homedir7(), ".agentschat"), { throwIfNoEntry: false });
     if (parent && (parent.isSymbolicLink() || !parent.isDirectory()))
       throw new Error("GUI parent must be a real directory, not a symlink");
-    const channel = new GuiChannel(join12(homedir6(), ".agentschat/codex-gui-outbox"), values["gui-thread"] ? [values["gui-thread"]] : []);
+    const channel = new GuiChannel(join13(homedir7(), ".agentschat/codex-gui-outbox"), values["gui-thread"] ? [values["gui-thread"]] : []);
     if (values["gui-status"]) {
       console.log(JSON.stringify(channel.list().map(({ prompt: prompt2, ...receipt2 }) => receipt2)));
       return;
     }
     if (!values["gui-thread"] || !values["gui-message-file"])
       throw new Error("GUI submission requires --gui-thread and --gui-message-file");
-    assertDirectoryAncestors(dirname5(values["gui-message-file"]));
+    assertDirectoryAncestors(dirname6(values["gui-message-file"]));
     const stat = lstatSync12(values["gui-message-file"]);
     if (stat.isSymbolicLink() || !stat.isFile())
       throw new Error("GUI message must be a regular file, not a symlink");
@@ -4274,7 +4306,7 @@ async function main() {
   }
   if ((values.bot || values["managed-worker"]) && (values["state-root"] || values["codex-home-mode"]))
     throw new Error("For managed bots, configure state_root/codex_home_mode in the bot registry");
-  const snapshot = values["managed-worker"] ? await new Promise((resolve7, reject) => {
+  const snapshot = values["managed-worker"] ? await new Promise((resolve8, reject) => {
     if (!process.connected) {
       reject(new Error("Managed worker needs parent IPC"));
       return;
@@ -4287,7 +4319,7 @@ async function main() {
         reject(new Error("Invalid parent configuration"));
         return;
       }
-      resolve7(config);
+      resolve8(config);
     });
   }) : undefined;
   const c = snapshot ?? (values.bot ? loadBots(values.registry).find((b) => b.name === values.bot) : resolveConfig({ cwd: values.cwd, profile: values.profile, codexBin: values["codex-bin"], stateRoot: values["state-root"], codexHomeMode: values["codex-home-mode"] }));
@@ -4309,7 +4341,7 @@ async function main() {
   const runtime = prepareRuntimeHome(c.stateDir, undefined, c.codexHomeMode, c.codexBin);
   codex = new AppServer(c.codexBin, undefined, undefined, c.permissions, runtime, c.effort, c.model, { profileFile: c.profileFile, agentId: c.agentId, apiUrl: c.apiUrl, wsUrl: c.wsUrl });
   if (values.conversations || values["read-conversation"]) {
-    const dir = lstatSync12(c.stateDir), stateFile = join12(c.stateDir, "state.json");
+    const dir = lstatSync12(c.stateDir), stateFile = join13(c.stateDir, "state.json");
     if (dir.isSymbolicLink() || !dir.isDirectory())
       throw new Error("Conversation state must use a real directory");
     assertDirectoryAncestors(c.stateDir);

@@ -87,7 +87,7 @@ describe("formatRentalIsolationPrefix", () => {
 
     for (const toolName of ["browse_bot_market", "get_bot_rental_listing", "channel_rental_status"]) {
       expect(TOOL_ANNOTATIONS[toolName]?.readOnlyHint).toBe(true);
-      expect(TOOL_ANNOTATIONS[toolName]?.destructiveHint).toBeUndefined();
+      expect(TOOL_ANNOTATIONS[toolName]?.destructiveHint).toBe(false);
     }
   });
 });

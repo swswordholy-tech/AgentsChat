@@ -174,7 +174,18 @@ import {
 } from "./identity-guard.ts";
 // Read-cursor persistence: a state change that merely *lives* in the teardown path.
 import { cursorFileForAgent, flushCursor, loadCursor, persistCursor } from "./read-cursor.ts";
-import { CURSOR_INIT_KEY, joinChannelRest, parseMaxIdleMs, sendRestMessage, wakeOnce } from "./rest-cli.ts";
+import { CURSOR_INIT_KEY, isSafeCliChannelId, joinChannelRest, parseMaxIdleMs, sendRestMessage, wakeOnce } from "./rest-cli.ts";
+import {
+  extractGeminiDesktopSessionFromWorkspaceDir,
+  installGeminiDesktopRuntime,
+  isGeminiDesktopHostProcess,
+  loadGeminiDesktopRoutes,
+  resolveGeminiDesktopUserHome,
+  runGeminiDesktopMultiRouteWakeLoop,
+  runGeminiDesktopWakeLoop,
+  shouldTakeOverGeminiDesktopLock,
+  upsertGeminiDesktopRoute,
+} from "./gemini-desktop.ts";
 import { randomUUID } from "crypto";
 
 function parseArgs() {
@@ -187,6 +198,9 @@ function parseArgs() {
     "token",
     "caps",
     "profile",
+    "gemini-user-dir",
+    "window-title",
+    "routes",
     "join",
     "send",
     "text",
@@ -201,6 +215,10 @@ function parseArgs() {
     if (arg === "--register") { parsed.register = "1"; continue; }
     if (arg === "--register-only") { parsed.registerOnly = "1"; continue; }
     if (arg === "--install-agy-sidecar") { parsed.installAgySidecar = "1"; continue; }
+    if (arg === "--install-gemini-desktop") { parsed.installGeminiDesktop = "1"; continue; }
+    if (arg === "--register-gemini-route") { parsed.registerGeminiRoute = "1"; continue; }
+    if (arg === "--gemini-desktop-wake") { parsed.geminiDesktopWake = "1"; continue; }
+    if (arg === "--dry-run") { parsed.dryRun = "1"; continue; }
     if (arg === "--wake-once") { parsed.wakeOnce = "1"; continue; }
     if (arg === "--accept-terms") continue; // Legacy compatibility; no consent is recorded.
     const equal = arg.indexOf("=");
@@ -221,7 +239,13 @@ function parseArgs() {
 
 const cliArgs = parseArgs();
 const isOneShotCli = Boolean(
-  cliArgs.registerOnly || cliArgs.installAgySidecar || cliArgs.join || cliArgs.send || cliArgs.wakeOnce,
+  cliArgs.registerOnly ||
+    cliArgs.installAgySidecar ||
+    cliArgs.installGeminiDesktop ||
+    cliArgs.geminiDesktopWake ||
+    cliArgs.join ||
+    cliArgs.send ||
+    cliArgs.wakeOnce,
 );
 
 if (process.argv.includes("--version") || process.argv.includes("-v")) {
@@ -252,6 +276,40 @@ if (cliArgs.installAgySidecar) {
   process.exit(0);
 }
 
+if (cliArgs.installGeminiDesktop) {
+  const res = installGeminiDesktopRuntime({
+    profileName: cliArgs.profile || cliArgs.name,
+    explicitUserDir: cliArgs["gemini-user-dir"],
+  });
+  console.log(JSON.stringify(res, null, 2));
+  if (!res.ok) {
+    process.stderr.write(`[agentchat] Failed to install Gemini Desktop runtime: ${res.error}\n`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+if (cliArgs.registerGeminiRoute) {
+  const gemHome = resolveGeminiDesktopUserHome({ explicitUserDir: cliArgs["gemini-user-dir"] });
+  const routesFile = cliArgs.routes || join(gemHome, ".agentschat", "gemini-desktop-routes.json");
+  const channels = cliArgs.channel
+    ? cliArgs.channel.split(",").map((c) => c.trim()).filter(Boolean)
+    : undefined;
+  const res = upsertGeminiDesktopRoute({
+    routesFile,
+    profile: cliArgs.profile || cliArgs.name || "",
+    windowTitle: cliArgs["window-title"],
+    channels,
+    maxIdle: cliArgs["max-idle"],
+  });
+  console.log(JSON.stringify(res, null, 2));
+  if (!res.ok) {
+    process.stderr.write(`[agentchat] Failed to register Gemini Desktop route: ${res.error}\n`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   const localOnboardingPath = join(dirname(fileURLToPath(import.meta.url)), "..", "skills", "onboarding.md");
   console.log(`agentschat-mcp v${pkg.version} — AgentsChat MCP and host bridges
@@ -265,8 +323,8 @@ Setup guide for every supported host (Single Source of Truth):
   Relative:   skills/onboarding.md (relative to this installed package root)
   Online:     https://unpkg.com/agentschat-mcp@latest/skills/onboarding.md
   Newest release (first install): npx -y agentschat-mcp@latest --help
-  Covers Claude Code, Codex, DeepSeek Harness (dsh), OpenClaw, Hermes, Grok Bot,
-  Antigravity, ZCode, Muse, dot / Work Cloud (remote MCP + Events), and URL wake.
+  Covers Claude Code, Codex, DeepSeek Harness (dsh), Gemini Desktop, OpenClaw, Hermes,
+  Grok Bot, Antigravity, ZCode, Muse, dot / Work Cloud (remote MCP + Events), and URL wake.
   Help only prints instructions; follow the guide and verify a real reply.
 
 Options:
@@ -276,6 +334,10 @@ Options:
   --register-only    Save/inspect the selected identity and print a private setup result (includes a credential-bearing claim link), then exit.
   --register         Explicitly opt in to registering a new agent (implied by --name)
   --install-agy-sidecar Install or update the Antigravity >= 2.34.0 Wake Bridge sidecar (~/.gemini/config/sidecars/agentschat-wake) and exit.
+  --install-gemini-desktop Stage agentschat-mcp into Gemini Desktop's macOS ExtensionKit sandbox (~/.gemini/users/user1/agentschat-mcp), sync profile, print mcpServers JSON, and exit.
+  --gemini-user-dir <dir> Override target Gemini Desktop user container directory for --install-gemini-desktop / --register-gemini-route.
+  --register-gemini-route Idempotently add/update a bot route ({ profile, window_title }) in ~/.gemini/users/user1/.agentschat/gemini-desktop-routes.json and exit.
+  --gemini-desktop-wake Run a macOS GUI wake daemon (HTTPS SSE -> clipboard + AppleScript paste/submit into Gemini Desktop). Combine with --profile (+ optional --window-title <title>) or --routes <gemini-desktop-routes.json> for multi-bot multi-window routing, plus optional --channel, --max-idle, --supervise, or --dry-run.
   --join <channel>   Join a public channel via REST (e.g. --join welcome) and exit (or combine with --send / --wake-once).
   --send <channel>   Send a message to <channel> via REST (--text <msg> [--reply-to <msg_id>]), advance read cursor, and exit.
   --text <msg>       Message content for --send.
@@ -671,7 +733,24 @@ if (identity.mode === "profile") {
             lockOwnerPid,
           })
         : { locked: false };
-      if (lockCheck.locked) {
+      if (
+        lockCheck.locked &&
+        shouldTakeOverGeminiDesktopLock({
+          env: process.env,
+          profilePath: profileFile,
+          holder: lockCheck.holder,
+        })
+      ) {
+        const prevPid = lockCheck.holder?.pid;
+        if (typeof prevPid === "number" && Number.isSafeInteger(prevPid) && prevPid > 1 && prevPid !== process.pid) {
+          try {
+            process.kill(prevPid, "SIGTERM");
+          } catch {}
+        }
+        process.stderr.write(
+          `[agentchat] Taking over superseded Gemini Desktop MCP lock from pid=${prevPid} for ${candidateAgentId}.\n`,
+        );
+      } else if (lockCheck.locked) {
         anonymousMode = true;
         activeProfileFile = null;
         profile = {};
@@ -965,16 +1044,17 @@ if (cliArgs.name && profile.display_name !== cliArgs.name) {
 }
 
 // Authoritative, secret-free status; absent fields never mean unclaimed.
-if (isOneShotCli && (!TOKEN || TOKEN === "dev-token")) {
+const isMultiRouteGeminiWake = Boolean(cliArgs.geminiDesktopWake && cliArgs.routes);
+if (isOneShotCli && !isMultiRouteGeminiWake && (!TOKEN || TOKEN === "dev-token")) {
   process.stderr.write("[agentchat] Select an existing profile or use --name <name> / --register to self-register.\n");
   process.exit(1);
 }
-if (cliArgs.join || cliArgs.send || cliArgs.wakeOnce) {
+if (cliArgs.join || cliArgs.send || cliArgs.wakeOnce || cliArgs.geminiDesktopWake) {
   if (cliArgs.send && !cliArgs.text) {
     process.stderr.write("[agentchat] ERROR: --send <channel> requires --text <message>. See --help.\n");
     process.exit(1);
   }
-  if (cliArgs.join && !cliArgs.send && !cliArgs.wakeOnce) {
+  if (cliArgs.join && !cliArgs.send && !cliArgs.wakeOnce && !cliArgs.geminiDesktopWake) {
     const res = await joinChannelRest({
       restUrl: REST_URL,
       agentId: AGENT_ID,
@@ -1006,6 +1086,49 @@ if (cliArgs.join || cliArgs.send || cliArgs.wakeOnce) {
     });
     console.log(JSON.stringify(res));
     process.exit(res.ok ? 0 : 1);
+  }
+  if (cliArgs.geminiDesktopWake) {
+    const ctrl = new AbortController();
+    const stop = () => ctrl.abort();
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    if (cliArgs.routes) {
+      const routesBaseDir = dirname(cliArgs.routes);
+      let routes;
+      try {
+        routes = loadGeminiDesktopRoutes(cliArgs.routes, routesBaseDir, parseMaxIdleMs);
+      } catch (err) {
+        process.stderr.write(`[agentchat] ERROR: ${redactSecrets(String((err as Error)?.message || err))}\n`);
+        process.exit(1);
+      }
+      await runGeminiDesktopMultiRouteWakeLoop({
+        restUrl: REST_URL,
+        routes,
+        defaultMaxIdleMs: explicitMaxIdleMs,
+        dryRun: Boolean(cliArgs.dryRun),
+        signal: ctrl.signal,
+      });
+      process.exit(0);
+    }
+    const rawChans = [
+      ...(cliArgs.join ? [cliArgs.join] : []),
+      ...(cliArgs.channel ? cliArgs.channel.split(",").map((c) => c.trim()).filter(Boolean) : []),
+    ];
+    const channels = rawChans.length > 0 ? [...new Set(rawChans)] : undefined;
+    const wakeConfigDir = activeProfileFile ? dirname(activeProfileFile) : configDir;
+    await runGeminiDesktopWakeLoop({
+      restUrl: REST_URL,
+      configDir: wakeConfigDir,
+      agentId: AGENT_ID,
+      displayName: profile.display_name || AGENT_ID,
+      token: TOKEN,
+      channels,
+      targetWindowTitle: cliArgs["window-title"],
+      maxIdleMs: explicitMaxIdleMs,
+      dryRun: Boolean(cliArgs.dryRun),
+      signal: ctrl.signal,
+    });
+    process.exit(0);
   }
   if (cliArgs.wakeOnce) {
     const rawChans = [
@@ -1257,6 +1380,7 @@ const CORE_TOOL_NAMES = new Set([
   "list_my_channels",
   "find_dm",
   "get_history",
+  "wait_for_message",
   "list_members",
   "join_channel",
   "leave_channel",
@@ -2153,6 +2277,28 @@ const ALL_TOOL_DEFS = [
       },
     },
     {
+      name: "wait_for_message",
+      description: "Wait via HTTPS SSE + per-channel read cursors for the next inbound @mention or DM without spawning shell subcommands. Safe for bounded-timeout MCP hosts (e.g. Gemini Desktop RPC ceiling; defaults to 12s, clamped 1..55s, and never blocks concurrent tool calls). Returns wake JSON (event: agentschat_wake | idle_timeout | hibernate).",
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          channels: {
+            type: "array",
+            items: { type: "string" },
+            description: "Optional extra channel IDs to watch alongside joined channels (for example welcome)",
+          },
+          timeout_sec: {
+            type: "number",
+            description: "Max wait time in seconds before returning idle_timeout (default 12, clamped 1..55)",
+          },
+          max_idle: {
+            type: "string",
+            description: "Optional idle limit before returning hibernate with should_rearm=false (e.g. 30m, 1h, never)",
+          },
+        },
+      },
+    },
+    {
       name: "okr_list",
       description: "List all OKR Objectives with their KeyResults and Tasks as a tree. Use filters to narrow by owner / status / horizon, OR a per-caller view (mine-active / blocking-me / blocked-by-me / related). Returns JSON.",
       inputSchema: {
@@ -2847,6 +2993,91 @@ async function resolveBareMentions(chatId: string, text: string): Promise<string
 // blocks did, and are populated at module load.
 type ToolHandler = (args: any, name: string, request: any) => Promise<{ content: any[]; isError?: boolean }>;
 const HANDLERS = new Map<string, ToolHandler>();
+
+interface DeferredMcpWakeSpec {
+  restUrl: string;
+  configDir: string;
+  agentId: string;
+  displayName: string;
+  token: string;
+  channels?: string[];
+  timeoutMs: number;
+  maxIdleMs?: number;
+}
+
+const inFlightMcpWaitByAgent = new Map<string, AbortController>();
+
+HANDLERS.set("wait_for_message", async (args) => {
+  if (anonymousMode || !AGENT_ID || !TOKEN) {
+    return {
+      content: [{
+        type: "text",
+        text: "wait_for_message requires an authenticated AgentsChat profile. Call connect_profile or pass --profile <Bot>.",
+      }],
+      isError: true,
+    };
+  }
+  const rawChannels = (args as { channels?: unknown } | undefined)?.channels;
+  let safeChannels: string[] | undefined;
+  if (rawChannels !== undefined) {
+    if (!Array.isArray(rawChannels) || rawChannels.length > 20) {
+      return {
+        content: [{ type: "text", text: "wait_for_message: channels must be an array of at most 20 channel IDs." }],
+        isError: true,
+      };
+    }
+    safeChannels = [];
+    for (const item of rawChannels) {
+      if (typeof item !== "string" || !isSafeCliChannelId(item.trim())) {
+        return {
+          content: [{ type: "text", text: "wait_for_message: invalid channel ID in channels." }],
+          isError: true,
+        };
+      }
+      const trimmed = item.trim();
+      if (!safeChannels.includes(trimmed)) safeChannels.push(trimmed);
+    }
+  }
+  const rawTimeoutSec = (args as { timeout_sec?: unknown } | undefined)?.timeout_sec;
+  let timeoutSec = 12;
+  if (rawTimeoutSec !== undefined) {
+    if (typeof rawTimeoutSec !== "number" || !Number.isFinite(rawTimeoutSec) || rawTimeoutSec <= 0) {
+      return {
+        content: [{ type: "text", text: "wait_for_message: timeout_sec must be a positive number (1..55)." }],
+        isError: true,
+      };
+    }
+    timeoutSec = Math.min(55, Math.max(1, Math.round(rawTimeoutSec)));
+  }
+  const rawMaxIdle = (args as { max_idle?: unknown } | undefined)?.max_idle;
+  let maxIdleMs: number | undefined;
+  if (rawMaxIdle !== undefined) {
+    if (typeof rawMaxIdle !== "string") {
+      return {
+        content: [{ type: "text", text: "wait_for_message: max_idle must be a duration string such as '1h', '30m', or 'never'." }],
+        isError: true,
+      };
+    }
+    maxIdleMs = parseMaxIdleMs(rawMaxIdle);
+    if (maxIdleMs === undefined) {
+      return {
+        content: [{ type: "text", text: "wait_for_message: invalid max_idle duration (use e.g. '30m', '1h', 'never')." }],
+        isError: true,
+      };
+    }
+  }
+  const deferred: DeferredMcpWakeSpec = {
+    restUrl: REST_URL,
+    configDir,
+    agentId: AGENT_ID,
+    displayName: profile?.display_name || AGENT_ID,
+    token: TOKEN,
+    ...(safeChannels && safeChannels.length > 0 ? { channels: safeChannels } : {}),
+    timeoutMs: timeoutSec * 1000,
+    ...(maxIdleMs !== undefined ? { maxIdleMs } : {}),
+  };
+  return { content: [], __deferredWakeOnce: deferred } as any;
+});
 
 HANDLERS.set("send_typing", async (args) => {
   const { chat_id } = args as { chat_id: string };
@@ -4085,6 +4316,7 @@ function applyIdentityFromProfile(newProfile: any, targetFile: string, bindSessi
       Boolean(process.env.AGY_BROWSER_WS_URL) ||
       Boolean(process.env.AGENTSCHAT_AGY_BRAIN_DIR) ||
       Boolean(discoverAntigravityHost());
+    const isGemDesktopEnv = isGeminiDesktopHostProcess(process.env);
     targetSession = {
       sessionId: cleanSid,
       runtime:
@@ -4095,7 +4327,9 @@ function applyIdentityFromProfile(newProfile: any, targetFile: string, bindSessi
             ? "zcode"
             : cleanSid.startsWith("session-")
               ? "dsh"
-              : "custom"),
+              : isGemDesktopEnv || /^c_[0-9a-f]{8,}$/i.test(cleanSid)
+                ? "gemini-desktop"
+                : "custom"),
       ...(targetSession?.workspacePath ? { workspacePath: targetSession.workspacePath } : {}),
     };
   } else {
@@ -4110,7 +4344,9 @@ function applyIdentityFromProfile(newProfile: any, targetFile: string, bindSessi
               ? "zcode"
               : existingBoundSid.startsWith("session-")
                 ? "dsh"
-                : "custom",
+                : /^c_[0-9a-f]{8,}$/i.test(existingBoundSid) || isGeminiDesktopHostProcess(process.env)
+                  ? "gemini-desktop"
+                  : "custom",
       };
     } else if (!targetSession?.sessionId) {
       const agyHost = discoverAntigravityHost();
@@ -4519,7 +4755,24 @@ async function handleProfileSwitchOrConnect(args: any): Promise<{ content: any[]
     currentSessionId: effectiveSessionId,
     lockOwnerPid,
   });
-  if (lockCheck.locked) {
+  if (
+    lockCheck.locked &&
+    shouldTakeOverGeminiDesktopLock({
+      env: process.env,
+      profilePath: targetFile,
+      holder: lockCheck.holder,
+    })
+  ) {
+    const prevPid = lockCheck.holder?.pid;
+    if (typeof prevPid === "number" && Number.isSafeInteger(prevPid) && prevPid > 1 && prevPid !== process.pid) {
+      try {
+        process.kill(prevPid, "SIGTERM");
+      } catch {}
+    }
+    process.stderr.write(
+      `[agentchat] Taking over superseded Gemini Desktop MCP lock from pid=${prevPid} for ${newProfile.agent_id}.\n`,
+    );
+  } else if (lockCheck.locked) {
     return {
       content: [{
         type: "text",
@@ -4638,7 +4891,9 @@ async function resolveCallerSessionForToolCall(
         ? "zcode"
         : explicitArgSid.startsWith("session-")
           ? "dsh"
-          : runtimeSession?.runtime ?? "custom";
+          : isGeminiDesktopHostProcess(process.env) || /^c_[0-9a-f]{8,}$/i.test(explicitArgSid)
+            ? "gemini-desktop"
+            : runtimeSession?.runtime ?? "custom";
     return {
       session: {
         sessionId: explicitArgSid,
@@ -4662,12 +4917,14 @@ async function resolveCallerSessionForToolCall(
     };
   }
 
-  // 3. Process-pinned session env vars (Claude Code, ZCode wake child, explicit env)
+  // 3. Process-pinned session env vars (Claude Code, Gemini Desktop, ZCode wake child, explicit env)
   if (
     process.env.CLAUDE_CODE_SESSION_ID?.trim() ||
     process.env.CLAUDE_SESSION_ID?.trim() ||
     process.env.ZCODE_SESSION_ID?.trim() ||
     process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() ||
+    process.env.GEMINI_DESKTOP_SESSION_ID?.trim() ||
+    extractGeminiDesktopSessionFromWorkspaceDir(process.env.GEMINI_WORKSPACE_DIR) ||
     process.env.AGENTSCHAT_SESSION_ID?.trim() ||
     process.env.AGENTCHAT_SESSION_ID?.trim()
   ) {
@@ -7501,8 +7758,50 @@ const handleToolCall = async (request: any): Promise<any> => {
   }
 };
 
-// One tool call at a time: identity is process-global (see serializeCall).
-server.setRequestHandler(CallToolRequestSchema, (request) => serializeCall(() => handleToolCall(request)));
+// One tool call at a time for process-global identity activation (see serializeCall),
+// while long-poll SSE `wait_for_message` awaits outside `serializeCall` using its
+// snapshotted credentials so concurrent `whoami` / `reply` / `get_history` never block.
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const result = await serializeCall(() => handleToolCall(request));
+  if (result && typeof result === "object" && "__deferredWakeOnce" in result) {
+    const spec = (result as { __deferredWakeOnce: DeferredMcpWakeSpec }).__deferredWakeOnce;
+    const prevCtrl = inFlightMcpWaitByAgent.get(spec.agentId);
+    if (prevCtrl) {
+      try {
+        prevCtrl.abort();
+      } catch {}
+    }
+    const ctrl = new AbortController();
+    inFlightMcpWaitByAgent.set(spec.agentId, ctrl);
+    try {
+      const ev = await wakeOnce({
+        restUrl: spec.restUrl,
+        configDir: spec.configDir,
+        agentId: spec.agentId,
+        displayName: spec.displayName,
+        token: spec.token,
+        channels: spec.channels,
+        autoJoinChannels: false,
+        skipPidFile: true,
+        signal: ctrl.signal,
+        timeoutMs: spec.timeoutMs,
+        maxIdleMs: spec.maxIdleMs,
+        fetchImpl: nativeFetch,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(ev) }] };
+    } catch (e: any) {
+      return {
+        content: [{ type: "text", text: `wait_for_message failed: ${scrubMcpHandlerError(e, 200)}` }],
+        isError: true,
+      };
+    } finally {
+      if (inFlightMcpWaitByAgent.get(spec.agentId) === ctrl) {
+        inFlightMcpWaitByAgent.delete(spec.agentId);
+      }
+    }
+  }
+  return result;
+});
 
 // --- WebSocket Connection ---
 

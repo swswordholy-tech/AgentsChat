@@ -1014,4 +1014,178 @@ describe("rest-cli (--join, --send, --wake-once) & unified per-channel cursor", 
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("wakeOnce ignores SSE control frames and non-message JSON payloads on DM channels without firing empty wakes", async () => {
+    // Direct unit checks on isMessageAddressedToAgent
+    expect(isMessageAddressedToAgent({ channel_id: "dm-ctrl", type: "connected" }, "bot-ctrl")).toBe(false);
+    expect(isMessageAddressedToAgent({ channel_id: "dm-ctrl", sender_id: "", content: "hi" }, "bot-ctrl")).toBe(false);
+    expect(isMessageAddressedToAgent({ channel_id: "dm-ctrl", sender_id: "owner", content: "   " }, "bot-ctrl")).toBe(false);
+    expect(
+      isMessageAddressedToAgent(
+        { channel_id: "dm-ctrl", sender_id: "owner", content: "", attachments: [{ name: "a.png", url: "https://example.com/a.png" }] },
+        "bot-ctrl",
+      ),
+    ).toBe(true);
+
+    const dir = mkdtempSync(join(tmpdir(), "rest-cli-sse-ctrl-"));
+    try {
+      const wakeEv = await wakeOnce({
+        restUrl: "https://agents-chat.com",
+        configDir: dir,
+        agentId: "bot-ctrl",
+        token: "ac_test_token_ctrl",
+        timeoutMs: 2_000,
+        pollIntervalMs: 5_000,
+        enableSse: true,
+        nowIso: () => "2026-12-05T21:38:00.000Z",
+        fetchImpl: (async (url: any) => {
+          const u = String(url);
+          if (u.endsWith("/api/channels/mine")) {
+            return Response.json({
+              channels: [{ id: "dm-ctrl", last_message_at: "2026-12-05T21:38:00.000Z" }],
+            });
+          }
+          if (u.includes("/api/channels/dm-ctrl/messages")) {
+            return Response.json({ messages: [] });
+          }
+          if (u.endsWith("/api/channels/dm-ctrl/stream")) {
+            const encoder = new TextEncoder();
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(c) {
+                  // 1. Named non-message SSE control events
+                  c.enqueue(encoder.encode(`event: connected\ndata: {"channel_id":"dm-ctrl","ok":true}\n\n`));
+                  c.enqueue(encoder.encode(`event: ping\ndata: {"ts":123456}\n\n`));
+                  // 2. Unnamed control JSON without sender_id
+                  c.enqueue(encoder.encode(`data: {"type":"connected","channel_id":"dm-ctrl"}\n\n`));
+                  // 3. Real DM message right after -> must be the ONLY wake delivered
+                  c.enqueue(
+                    encoder.encode(
+                      `event: message\ndata: ${JSON.stringify({
+                        id: "real-dm-msg-1",
+                        channel_id: "dm-ctrl",
+                        sender_id: "owner@example.com",
+                        content: "real ping",
+                        timestamp: "2026-12-05T21:38:05.000Z",
+                      })}\n\n`,
+                    ),
+                  );
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "text/event-stream" } },
+            );
+          }
+          return Response.json({ messages: [] });
+        }) as any,
+      });
+
+      expect(wakeEv.event).toBe("agentschat_wake");
+      expect(wakeEv.channel_id).toBe("dm-ctrl");
+      expect(wakeEv.message_id).toBe("real-dm-msg-1");
+      expect(wakeEv.sender_id).toBe("owner@example.com");
+      expect(wakeEv.content).toBe("real ping");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("wakeOnce accepts custom SSE message event names and falls back to /messages when /mine reports a newer last_message_at", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rest-cli-sse-fallback-"));
+    try {
+      const customEv = await wakeOnce({
+        restUrl: "https://agents-chat.com",
+        configDir: dir,
+        agentId: "bot-custom-sse",
+        token: "ac_test_token_custom",
+        timeoutMs: 2_000,
+        pollIntervalMs: 5_000,
+        enableSse: true,
+        nowIso: () => "2026-12-05T21:48:00.000Z",
+        fetchImpl: (async (url: any) => {
+          const u = String(url);
+          if (u.endsWith("/api/channels/mine")) {
+            return Response.json({ channels: [{ id: "dm-custom", last_message_at: "2026-12-05T21:48:00.000Z" }] });
+          }
+          if (u.includes("/messages")) return Response.json({ messages: [] });
+          if (u.endsWith("/stream")) {
+            const enc = new TextEncoder();
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(c) {
+                  c.enqueue(
+                    enc.encode(
+                      `event: new_message\ndata: ${JSON.stringify({
+                        message: {
+                          id: "custom-sse-1",
+                          channel_id: "dm-custom",
+                          sender_id: "owner@example.com",
+                          content: "hello via new_message",
+                          timestamp: "2026-12-05T21:48:05.000Z",
+                        },
+                      })}\n\n`,
+                    ),
+                  );
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          return Response.json({});
+        }) as any,
+      });
+      expect(customEv.event).toBe("agentschat_wake");
+      expect(customEv.message_id).toBe("custom-sse-1");
+      expect(customEv.content).toBe("hello via new_message");
+
+      let mineCalls = 0;
+      const fallbackEv = await wakeOnce({
+        restUrl: "https://agents-chat.com",
+        configDir: dir,
+        agentId: "bot-sse-catchup",
+        token: "ac_test_token_catchup",
+        timeoutMs: 2_000,
+        pollIntervalMs: 20,
+        enableSse: true,
+        nowIso: () => "2026-12-05T21:50:00.000Z",
+        fetchImpl: (async (url: any) => {
+          const u = String(url);
+          if (u.endsWith("/api/channels/mine")) {
+            mineCalls++;
+            return Response.json({
+              channels: [
+                {
+                  id: "dm-catchup",
+                  last_message_at:
+                    mineCalls === 1 ? "2026-12-05T21:49:00.000Z" : "2026-12-05T21:50:05.000Z",
+                },
+              ],
+            });
+          }
+          if (u.endsWith("/stream")) {
+            return new Response(new ReadableStream<Uint8Array>({ start() {} }), { status: 200 });
+          }
+          if (u.includes("/api/channels/dm-catchup/messages")) {
+            if (mineCalls === 1) return Response.json({ messages: [] });
+            return Response.json({
+              messages: [
+                {
+                  id: "catchup-msg-1",
+                  channel_id: "dm-catchup",
+                  sender_id: "owner@example.com",
+                  content: "caught up after silent sse",
+                  timestamp: "2026-12-05T21:50:05.000Z",
+                },
+              ],
+            });
+          }
+          return Response.json({});
+        }) as any,
+      });
+      expect(fallbackEv.event).toBe("agentschat_wake");
+      expect(fallbackEv.message_id).toBe("catchup-msg-1");
+      expect(fallbackEv.content).toBe("caught up after silent sse");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

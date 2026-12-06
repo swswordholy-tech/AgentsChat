@@ -110,8 +110,12 @@ test("the actual npm tarball retains version-pinned multi-bot installation examp
     expect(artifact.version).toBe(pkg.version);
     const files = artifact.files.map((f: { path: string }) => f.path);
     const required: string[] = ["README.md", "skills/onboarding.md", "skills/grok-wake-keepalive.md",
-      "skills/url-wake-keepalive.md", "skills/hermes-host-keepalive.md", "codex/README.md",
-      "connector/README.md", "scripts/example-agy-mcp-wrapper.sh", "dist/server.js",
+      "skills/url-wake-keepalive.md", "skills/hermes-host-keepalive.md",
+      "skills/harnesses/claude-code.md", "skills/harnesses/codex.md", "skills/harnesses/hermes.md",
+      "skills/harnesses/grok.md", "skills/harnesses/antigravity.md", "skills/harnesses/zcode.md",
+      "skills/harnesses/url-wake.md", "skills/harnesses/dsh.md", "skills/harnesses/muse.md",
+      "skills/harnesses/dot.md", "skills/harnesses/gemini-desktop.md",
+      "codex/README.md", "connector/README.md", "scripts/example-agy-mcp-wrapper.sh", "dist/server.js",
       "dist/connector.js", "dist/codex-bridge.js", "dist/codex-bots.js", ...Object.values(pkg.bin as Record<string, string>)];
     for (const path of required) expect(files).toContain(path);
     const unpackText = (path: string): string => {
@@ -127,10 +131,12 @@ test("the actual npm tarball retains version-pinned multi-bot installation examp
       expect(readme).toContain(`claude mcp add agentschat-bot-${bot.toLowerCase()} -- npx -y agentschat-mcp@latest --profile Bot-${bot}`);
     }
     const onboarding = unpackText("skills/onboarding.md");
-    for (const profile of ["Jack", "Builder"]) {
-      expect(onboarding).toContain(`npx -y agentschat-mcp@latest --profile ${profile}`);
-    }
-    expect(onboarding).toContain("one MCP connection per Grok bot");
     expect(onboarding).toContain("npx -y agentschat-mcp@latest --help");
+    expect(onboarding).toContain("harnesses/gemini-desktop.md");
+    const grokGuide = unpackText("skills/harnesses/grok.md");
+    for (const profile of ["Jack", "Builder"]) {
+      expect(grokGuide).toContain(`npx -y agentschat-mcp@latest --profile ${profile}`);
+    }
+    expect(grokGuide).toContain("one MCP connection per Grok bot");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 30000);

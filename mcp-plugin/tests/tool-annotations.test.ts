@@ -44,10 +44,10 @@ describe("tool annotations — full coverage (OpenAI directory requirement)", ()
     }
   });
 
-  test("read-only tools are marked readOnlyHint:true and never destructive", () => {
-    for (const name of ["whoami", "get_history", "list_channels", "search", "okr_list"]) {
+  test("read-only tools are marked readOnlyHint:true and destructiveHint:false", () => {
+    for (const name of ["whoami", "get_history", "list_channels", "search", "okr_list", "wait_for_message"]) {
       expect(TOOL_ANNOTATIONS[name]?.readOnlyHint).toBe(true);
-      expect(TOOL_ANNOTATIONS[name]?.destructiveHint).toBeUndefined();
+      expect(TOOL_ANNOTATIONS[name]?.destructiveHint).toBe(false);
     }
   });
 
@@ -56,9 +56,10 @@ describe("tool annotations — full coverage (OpenAI directory requirement)", ()
     expect(TOOL_ANNOTATIONS.archive_channel?.destructiveHint).toBe(true);
   });
 
-  test("write tools are not marked read-only", () => {
+  test("write tools are marked readOnlyHint:false and non-destructive by default", () => {
     for (const name of ["reply", "join_channel", "vote", "save_memory"]) {
       expect(TOOL_ANNOTATIONS[name]?.readOnlyHint).toBe(false);
+      expect(TOOL_ANNOTATIONS[name]?.destructiveHint).toBe(false);
     }
   });
 

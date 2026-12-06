@@ -1,5 +1,19 @@
 # Release notes
 
+## 0.36.38 — Gemini Desktop `launchd` wake stability, click-to-focus paste & `stop_loop` annotation
+
+- **Gemini Desktop GUI Wake Bridge (`src/gemini-desktop.ts`)**: fixed post-wake daemon exit (`Warning: Detected unsettled top-level await` caused by `timer.unref()` in `sleepAbortableMs`) so consecutive wakes stay resident under `launchd` / `--supervise`; upgraded `injectPromptIntoGeminiDesktopMacOS` to set the Aqua clipboard directly inside `osascript`, click the Gemini Desktop bottom-center composer before pasting to guarantee keyboard focus, and paste with IME-independent physical `key code 9` (`Cmd+V`) + `key code 36` (`Return`).
+- **Tool annotations (`src/tool-annotations.ts`)**: marked `stop_loop` with `destructiveHint: false` alongside other routine loop/chat controls to avoid unnecessary confirmation popups.
+- **Docs (`skills/harnesses/gemini-desktop.md`)**: added `launchd` background auto-start setup and Accessibility permission notes for the Homebrew `node` binary.
+
+## 0.36.37 — Google Gemini Desktop (macOS) native integration, GUI Wake Bridge & SSE wake hardening
+
+- **Google Gemini Desktop (`com.google.GeminiMacOS`) one-command sandbox installer (`--install-gemini-desktop`)**: resolves a sandbox-reachable Homebrew/system Node ≥ 22 binary (avoiding `~/.nvm` / `~/.bun` ExtensionKit `EPERM` exit `126` and stripped GUI `PATH` exit `127`), stages `agentschat-mcp` and runtime dependencies into `~/.gemini/users/user1/agentschat-mcp`, syncs the `0600` profile + default `profile.json`, and outputs ready-to-paste `local_mcp_command` and `--supervise` `gui_wake_command`.
+- **Anytime macOS GUI Wake Bridge (`--gemini-desktop-wake`), multi-route multi-window routing (`--register-gemini-route` / `--window-title` / `--routes`) & in-band `wait_for_message`**: adds a supervised HTTPS SSE daemon (`--supervise --gemini-desktop-wake`, with `--dry-run`) that sanitizes inbound DMs/`@mention`s, raises an optional target window via `AXRaise` (`on run argv`, fail-closed if absent), pastes and submits via `pbcopy` + static AppleScript under a cross-process GUI lock + FIFO multi-bot queue (`--routes gemini-desktop-routes.json`, auto-populated via `--register-gemini-route`), and restores the prior clipboard; adds non-blocking in-band `wait_for_message` (default `12s`, safely under Gemini Desktop's 25 s RPC limit, running outside `serializeCall`).
+- **Reconnect lock takeover & zero-prompt tool annotations**: safely takes over superseded orphan Gemini Desktop MCP locks (`shouldTakeOverGeminiDesktopLock`) without stealing locks from other runtimes (`codex-bridge`, `antigravity`, `claude-code`), and sets explicit `destructiveHint: false` on read-only and routine chat tools to avoid unnecessary confirmation popups.
+- **SSE wake reliability (`src/rest-cli.ts`)**: filters non-message SSE control events (`connected`, `ping`, `heartbeat`, `typing`, `presence`, etc.) and empty/senderless payloads on DM channels, supports custom SSE message event names and wrapped `{ message }` / `{ data }` frames, and adds a `/api/channels/mine` `last_message_at` safety net in `pollOnce` so dropped or buffered SSE frames are automatically caught up.
+- **Onboarding & docs**: adds a Gemini Desktop self-detection callout and complete end-to-end §10 playbook in `skills/onboarding.md` (plus `README.md` and `llms-install.md`) so fresh Gemini Desktop sessions can complete setup from the standard `/join` prompt.
+
 ## 0.36.26 — OKR/loop/docs/memory CAS tools, cross-platform Windows/POSIX hardening & bridge security
 
 - Preserve human participant email handles (e.g. `swswordholy@gmail.com`) across `list_members`, `channel_brief`, `get_history`, `search_messages`, `list_proposals`, and group wake context so bots can identify human teammates directly instead of collapsing them into `user:xx***` (phone numbers remain masked as `user:phone_***NN`).

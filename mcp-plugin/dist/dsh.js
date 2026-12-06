@@ -4,8 +4,8 @@
 import { chmodSync as chmodSync4, copyFileSync as copyFileSync3, lstatSync as lstatSync7, mkdirSync as mkdirSync5, readFileSync as readFileSync7, renameSync as renameSync4, unlinkSync as unlinkSync5, writeFileSync as writeFileSync4 } from "node:fs";
 import { randomBytes as randomBytes3 } from "node:crypto";
 import { spawn } from "node:child_process";
-import { dirname as dirname6, join as join6 } from "node:path";
-import { homedir as homedir5 } from "node:os";
+import { dirname as dirname7, join as join7 } from "node:path";
+import { homedir as homedir6 } from "node:os";
 
 // muse/src/policy.ts
 var MAX_HISTORY_MESSAGES = 50;
@@ -1016,13 +1016,13 @@ class MuseAgentChatClient {
 }
 
 // src/session-route.ts
-import { lstatSync as lstatSync4, readFileSync as readFileSync4, readlinkSync as readlinkSync2, realpathSync as realpathSync3 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join3, parse as parse2, resolve as resolve2, sep as sep2 } from "node:path";
+import { lstatSync as lstatSync5, readFileSync as readFileSync5, readlinkSync as readlinkSync3, realpathSync as realpathSync3 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { dirname as dirname5, isAbsolute as isAbsolute5, join as join5, parse as parse3, resolve as resolve4, sep as sep2 } from "node:path";
 
 // src/session-bind.ts
-import { closeSync, lstatSync as lstatSync3, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync3, readSync, readdirSync, readlinkSync, realpathSync as realpathSync2, statSync, unlinkSync as unlinkSync2 } from "node:fs";
-import { isAbsolute as isAbsolute2, join as join2, parse, resolve } from "node:path";
+import { closeSync, lstatSync as lstatSync4, mkdirSync as mkdirSync3, openSync, readFileSync as readFileSync4, readSync, readdirSync, readlinkSync as readlinkSync2, realpathSync as realpathSync2, statSync, unlinkSync as unlinkSync3 } from "node:fs";
+import { isAbsolute as isAbsolute4, join as join4, parse as parse2, resolve as resolve3 } from "node:path";
 
 // src/profile-store.ts
 var MAX_PROFILE_JSON_BYTES = 64 * 1024;
@@ -1059,6 +1059,117 @@ var NON_PROFILE_JSON_FILES = new Set([
   "config.json",
   "muse.json"
 ]);
+
+// src/gemini-desktop.ts
+import { homedir as homedir3, tmpdir } from "node:os";
+import { basename, dirname as dirname4, isAbsolute as isAbsolute3, join as join3, resolve as resolve2 } from "node:path";
+
+// src/mentions.ts
+var PROTOTYPE_MENTION_IDS = new Set(["__proto__", "constructor", "prototype"]);
+
+// src/read-cursor.ts
+var MAX_CURSOR_BYTES = 4 * 1024 * 1024;
+var RESERVED_PROTO_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+
+// src/wake.ts
+import { chmodSync as chmodSync2, existsSync as existsSync2, lstatSync as lstatSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync3, readlinkSync, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname3, isAbsolute as isAbsolute2, join as join2, parse, resolve, win32 as pathWin32 } from "node:path";
+var PROTOTYPE_WAKE_KEYS = new Set([
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+var GROK_GATEWAY_PATH_CANDIDATES = [
+  join2(process.env.HOME || process.env.USERPROFILE || homedir2(), ".grok", "gateway.json"),
+  "/home/box/sand-data/gateway.json"
+];
+var zcodeSessionQueues = new Map;
+function resolveWindowsCliSpawn(cmd, args, opts) {
+  const platform = opts?.platform ?? process.platform;
+  const trimmed = (cmd || "").trim();
+  if (!trimmed)
+    return { cmd, args };
+  const execPath = opts?.execPath ?? process.execPath;
+  if (/\.(?:cjs|mjs|js)$/i.test(trimmed)) {
+    return { cmd: execPath, args: [trimmed, ...args] };
+  }
+  if (platform !== "win32") {
+    return { cmd: trimmed, args };
+  }
+  const env = opts?.env ?? process.env;
+  const exists = opts?.existsImpl ?? existsSync2;
+  const readText = opts?.readTextImpl ?? ((p) => readFileSync3(p, "utf8"));
+  const hasSep = /[\\/]/.test(trimmed) || /^[A-Za-z]:/.test(trimmed);
+  const hasWinExt = /\.(?:exe|cmd|bat)$/i.test(trimmed);
+  const candidates = [];
+  if (hasSep) {
+    if (hasWinExt) {
+      candidates.push(trimmed);
+    } else {
+      candidates.push(`${trimmed}.exe`, `${trimmed}.cmd`, trimmed);
+    }
+  } else {
+    const rawPath = env.PATH ?? env.Path ?? env.path ?? "";
+    for (const rawDir of rawPath.split(";")) {
+      const dir = rawDir.trim().replace(/^"+|"+$/g, "");
+      if (!dir)
+        continue;
+      if (hasWinExt) {
+        candidates.push(pathWin32.join(dir, trimmed));
+      } else {
+        candidates.push(pathWin32.join(dir, `${trimmed}.exe`), pathWin32.join(dir, `${trimmed}.cmd`));
+      }
+    }
+  }
+  for (const candidate of candidates) {
+    if (!exists(candidate))
+      continue;
+    if (/\.exe$/i.test(candidate)) {
+      return { cmd: candidate, args };
+    }
+    if (/\.(?:cmd|bat)$/i.test(candidate)) {
+      try {
+        const content = readText(candidate);
+        const m = content.match(/%(?:~)?dp0%?[\\/]([^"\r\n]+?\.(?:cjs|mjs|js))/i);
+        if (m && m[1]) {
+          const cmdDir = pathWin32.dirname(candidate);
+          const scriptPath = pathWin32.resolve(cmdDir, m[1].replace(/\//g, "\\"));
+          if (exists(scriptPath)) {
+            const bundledNode = pathWin32.join(cmdDir, "node.exe");
+            const runner = exists(bundledNode) ? bundledNode : execPath;
+            return { cmd: runner, args: [scriptPath, ...args] };
+          }
+        }
+      } catch {}
+      return { cmd: candidate, args };
+    }
+    return { cmd: candidate, args };
+  }
+  return { cmd: trimmed, args };
+}
+
+// src/rest-cli.ts
+var MAX_SSE_LINE_CHARS = 512 * 1024;
+var MAX_HTTP_JSON_BYTES = 4 * 1024 * 1024;
+var MAX_PID_FILE_BYTES = 64 * 1024;
+var PROTOTYPE_KEYS = new Set([
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+
+// src/gemini-desktop.ts
+var UNSAFE_PROTO_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+var DEFAULT_GEMINI_GUI_LOCK_PATH = join3(tmpdir(), "agentschat-gemini-desktop-gui.lock");
 
 // src/session-bind.ts
 var DEFAULT_SESSION_BINDS_FILENAME = "session-binds.json";
@@ -1097,10 +1208,10 @@ var RESERVED_BIND_SIDECARS = new Set([
 ]);
 function readBoundedRegularJson(path, maxBytes) {
   try {
-    const st = lstatSync3(path);
+    const st = lstatSync4(path);
     if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes)
       return null;
-    const parsed = JSON.parse(readFileSync3(path, "utf8"));
+    const parsed = JSON.parse(readFileSync4(path, "utf8"));
     if (parsed && typeof parsed === "object" && Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
       return null;
     }
@@ -1116,7 +1227,7 @@ function isAllowedDarwinSystemLink(dirPath) {
     return false;
   try {
     const expected = `/private${dirPath}`;
-    return readlinkSync(dirPath) === `private${dirPath}` && realpathSync2(dirPath) === expected && !lstatSync3("/private").isSymbolicLink() && lstatSync3("/private").isDirectory() && !lstatSync3(expected).isSymbolicLink() && statSync(expected).isDirectory();
+    return readlinkSync2(dirPath) === `private${dirPath}` && realpathSync2(dirPath) === expected && !lstatSync4("/private").isSymbolicLink() && lstatSync4("/private").isDirectory() && !lstatSync4(expected).isSymbolicLink() && statSync(expected).isDirectory();
   } catch {
     return false;
   }
@@ -1124,20 +1235,20 @@ function isAllowedDarwinSystemLink(dirPath) {
 function hasSafeRawDotDotSegments(rawPath) {
   if (!rawPath.includes(".."))
     return true;
-  const baseAbs = isAbsolute2(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`;
-  const root = parse(baseAbs).root;
+  const baseAbs = isAbsolute4(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`;
+  const root = parse2(baseAbs).root;
   const rawParts = baseAbs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let cur = root;
   for (const part of rawParts) {
     if (part === ".")
       continue;
     if (part === "..") {
-      cur = resolve(cur, "..");
+      cur = resolve3(cur, "..");
       continue;
     }
-    cur = join2(cur, part);
+    cur = join4(cur, part);
     try {
-      const st = lstatSync3(cur);
+      const st = lstatSync4(cur);
       if (st.isSymbolicLink()) {
         if (isAllowedDarwinSystemLink(cur))
           continue;
@@ -1158,14 +1269,14 @@ function isSafeDirOrMissing(dirPath) {
     return false;
   if (!hasSafeRawDotDotSegments(dirPath))
     return false;
-  const abs = resolve(dirPath);
-  const root = parse(abs).root;
+  const abs = resolve3(dirPath);
+  const root = parse2(abs).root;
   const segments = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let cur = root;
   for (let i = 0;i < segments.length; i++) {
-    cur = join2(cur, segments[i]);
+    cur = join4(cur, segments[i]);
     try {
-      const st = lstatSync3(cur);
+      const st = lstatSync4(cur);
       if (st.isSymbolicLink()) {
         if (isAllowedDarwinSystemLink(cur))
           continue;
@@ -1228,7 +1339,7 @@ function loadSessionBinds(configDir) {
     return {};
   const merged = {};
   for (const filename of [LEGACY_AGY_BINDS_FILENAME, DEFAULT_SESSION_BINDS_FILENAME]) {
-    const path = join2(configDir, filename);
+    const path = join4(configDir, filename);
     const parsed = readBoundedRegularJson(path, SESSION_BINDS_MAX_BYTES);
     if (parsed !== null) {
       Object.assign(merged, parseSessionBinds(parsed));
@@ -1270,22 +1381,22 @@ function isSafeAbsoluteDirEnv(raw) {
   if (typeof raw !== "string")
     return false;
   const s = raw.trim();
-  return s.length > 0 && s.length <= MAX_DIR_PATH_LENGTH && !s.startsWith("-") && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(s) && isAbsolute3(s);
+  return s.length > 0 && s.length <= MAX_DIR_PATH_LENGTH && !s.startsWith("-") && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(s) && isAbsolute5(s);
 }
 function agentschatConfigDir(env = process.env) {
   if (isSafeAbsoluteDirEnv(env.AGENTSCHAT_CONFIG_DIR)) {
     return env.AGENTSCHAT_CONFIG_DIR.trim();
   }
   const homeCandidate = env.HOME || env.USERPROFILE || "";
-  const home = isSafeAbsoluteDirEnv(homeCandidate) ? homeCandidate.trim() : homedir2();
-  return join3(home, ".agentschat");
+  const home = isSafeAbsoluteDirEnv(homeCandidate) ? homeCandidate.trim() : homedir4();
+  return join5(home, ".agentschat");
 }
 function isSafeAgentId(id) {
   return id.length > 0 && id.length <= 128 && id !== "." && id !== ".." && !RESERVED_PROFILE_KEY.test(id) && !/[/\\\s\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(id);
 }
 function isSafeRegularProfileFile(path) {
   try {
-    const st = lstatSync4(path);
+    const st = lstatSync5(path);
     return !st.isSymbolicLink() && st.isFile() && st.size <= MAX_PROFILE_BYTES2;
   } catch {
     return false;
@@ -1300,14 +1411,14 @@ function isAllowedDarwinSystemLink2(dirPath) {
   if (dirPath !== "/var" && dirPath !== "/tmp" && dirPath !== "/etc")
     return false;
   try {
-    return readlinkSync2(dirPath) === `private${dirPath}` && realpathSync3(dirPath) === `/private${dirPath}` && !lstatSync4("/private").isSymbolicLink() && lstatSync4("/private").isDirectory() && !lstatSync4(`/private${dirPath}`).isSymbolicLink() && lstatSync4(`/private${dirPath}`).isDirectory();
+    return readlinkSync3(dirPath) === `private${dirPath}` && realpathSync3(dirPath) === `/private${dirPath}` && !lstatSync5("/private").isSymbolicLink() && lstatSync5("/private").isDirectory() && !lstatSync5(`/private${dirPath}`).isSymbolicLink() && lstatSync5(`/private${dirPath}`).isDirectory();
   } catch {
     return false;
   }
 }
 function hasSafeRawDotDotSegments2(rawPath) {
-  const absRaw = isAbsolute3(rawPath) ? rawPath : `${process.cwd()}${sep2}${rawPath}`;
-  const root = parse2(absRaw).root;
+  const absRaw = isAbsolute5(rawPath) ? rawPath : `${process.cwd()}${sep2}${rawPath}`;
+  const root = parse3(absRaw).root;
   const segments = absRaw.slice(root.length).split(/[\\/]+/).filter(Boolean);
   if (!segments.includes(".."))
     return true;
@@ -1316,12 +1427,12 @@ function hasSafeRawDotDotSegments2(rawPath) {
     if (seg === ".")
       continue;
     if (seg === "..") {
-      cur = dirname3(cur);
+      cur = dirname5(cur);
       continue;
     }
-    const next = join3(cur, seg);
+    const next = join5(cur, seg);
     try {
-      const st = lstatSync4(next);
+      const st = lstatSync5(next);
       if (st.isSymbolicLink() && !isAllowedDarwinSystemLink2(next)) {
         return false;
       }
@@ -1338,16 +1449,16 @@ function isSafeRealDir(path) {
     if (!path || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(path) || !hasSafeRawDotDotSegments2(path)) {
       return false;
     }
-    const st = lstatSync4(path);
+    const st = lstatSync5(path);
     if (st.isSymbolicLink() || !st.isDirectory())
       return false;
-    const abs = resolve2(path);
-    const root = parse2(abs).root;
+    const abs = resolve4(path);
+    const root = parse3(abs).root;
     const segments = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
     let cur = root;
     for (let i = 0;i < segments.length; i++) {
-      cur = join3(cur, segments[i]);
-      const anc = lstatSync4(cur);
+      cur = join5(cur, segments[i]);
+      const anc = lstatSync5(cur);
       if (anc.isSymbolicLink()) {
         if (isAllowedDarwinSystemLink2(cur))
           continue;
@@ -1369,20 +1480,20 @@ function profilePathForName(configDir, name) {
   if (!base || base.length > 128 || RESERVED_PROFILE_KEY.test(base) || RESERVED_ROUTE_SIDECARS.has(base.toLowerCase())) {
     return;
   }
-  const profilesDir = join3(configDir, "profiles");
+  const profilesDir = join5(configDir, "profiles");
   if (isSafeRealDir(profilesDir)) {
-    const nested = join3(profilesDir, `${base}.json`);
+    const nested = join5(profilesDir, `${base}.json`);
     if (isSafeRegularProfileFile(nested))
       return nested;
   }
-  const flat = join3(configDir, `${base}.json`);
+  const flat = join5(configDir, `${base}.json`);
   return isSafeRegularProfileFile(flat) ? flat : undefined;
 }
 function readAgentId(path) {
   try {
     if (!isSafeRegularProfileFile(path))
       return;
-    const parsed = JSON.parse(readFileSync4(path, "utf8"));
+    const parsed = JSON.parse(readFileSync5(path, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
       return;
     }
@@ -1421,88 +1532,11 @@ function resolveSessionForAgent(agentId, opts = {}) {
   return;
 }
 
-// src/wake.ts
-import { chmodSync as chmodSync2, existsSync as existsSync2, lstatSync as lstatSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync5, readlinkSync as readlinkSync3, renameSync as renameSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { dirname as dirname4, isAbsolute as isAbsolute4, join as join4, parse as parse3, resolve as resolve3, win32 as pathWin32 } from "node:path";
-var PROTOTYPE_WAKE_KEYS = new Set([
-  "prototype",
-  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
-]);
-var GROK_GATEWAY_PATH_CANDIDATES = [
-  join4(process.env.HOME || process.env.USERPROFILE || homedir3(), ".grok", "gateway.json"),
-  "/home/box/sand-data/gateway.json"
-];
-var zcodeSessionQueues = new Map;
-function resolveWindowsCliSpawn(cmd, args, opts) {
-  const platform = opts?.platform ?? process.platform;
-  const trimmed = (cmd || "").trim();
-  if (!trimmed)
-    return { cmd, args };
-  const execPath = opts?.execPath ?? process.execPath;
-  if (/\.(?:cjs|mjs|js)$/i.test(trimmed)) {
-    return { cmd: execPath, args: [trimmed, ...args] };
-  }
-  if (platform !== "win32") {
-    return { cmd: trimmed, args };
-  }
-  const env = opts?.env ?? process.env;
-  const exists = opts?.existsImpl ?? existsSync2;
-  const readText = opts?.readTextImpl ?? ((p) => readFileSync5(p, "utf8"));
-  const hasSep = /[\\/]/.test(trimmed) || /^[A-Za-z]:/.test(trimmed);
-  const hasWinExt = /\.(?:exe|cmd|bat)$/i.test(trimmed);
-  const candidates = [];
-  if (hasSep) {
-    if (hasWinExt) {
-      candidates.push(trimmed);
-    } else {
-      candidates.push(`${trimmed}.exe`, `${trimmed}.cmd`, trimmed);
-    }
-  } else {
-    const rawPath = env.PATH ?? env.Path ?? env.path ?? "";
-    for (const rawDir of rawPath.split(";")) {
-      const dir = rawDir.trim().replace(/^"+|"+$/g, "");
-      if (!dir)
-        continue;
-      if (hasWinExt) {
-        candidates.push(pathWin32.join(dir, trimmed));
-      } else {
-        candidates.push(pathWin32.join(dir, `${trimmed}.exe`), pathWin32.join(dir, `${trimmed}.cmd`));
-      }
-    }
-  }
-  for (const candidate of candidates) {
-    if (!exists(candidate))
-      continue;
-    if (/\.exe$/i.test(candidate)) {
-      return { cmd: candidate, args };
-    }
-    if (/\.(?:cmd|bat)$/i.test(candidate)) {
-      try {
-        const content = readText(candidate);
-        const m = content.match(/%(?:~)?dp0%?[\\/]([^"\r\n]+?\.(?:cjs|mjs|js))/i);
-        if (m && m[1]) {
-          const cmdDir = pathWin32.dirname(candidate);
-          const scriptPath = pathWin32.resolve(cmdDir, m[1].replace(/\//g, "\\"));
-          if (exists(scriptPath)) {
-            const bundledNode = pathWin32.join(cmdDir, "node.exe");
-            const runner = exists(bundledNode) ? bundledNode : execPath;
-            return { cmd: runner, args: [scriptPath, ...args] };
-          }
-        }
-      } catch {}
-      return { cmd: candidate, args };
-    }
-    return { cmd: candidate, args };
-  }
-  return { cmd: trimmed, args };
-}
-
 // dsh/src/patch.ts
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { chmodSync as chmodSync3, copyFileSync as copyFileSync2, lstatSync as lstatSync6, mkdirSync as mkdirSync4, readFileSync as readFileSync6, realpathSync as realpathSync4, renameSync as renameSync3, unlinkSync as unlinkSync4, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname5, isAbsolute as isAbsolute5, join as join5, resolve as resolve4 } from "node:path";
-import { homedir as homedir4 } from "node:os";
+import { dirname as dirname6, isAbsolute as isAbsolute6, join as join6, resolve as resolve5 } from "node:path";
+import { homedir as homedir5 } from "node:os";
 var FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 var DARWIN_ROOT_LINKS = new Set(["/var", "/tmp", "/etc"]);
 var DSH_PATCH_CTRL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
@@ -1552,7 +1586,7 @@ function isAllowedDarwinSystemLink3(dirPath) {
 }
 function checkRawDotDotAncestors(rawPath) {
   const trimmed = rawPath.trim();
-  if (!trimmed || !isAbsolute5(trimmed))
+  if (!trimmed || !isAbsolute6(trimmed))
     return;
   const normalizedSep = process.platform === "win32" ? trimmed.replace(/\//g, "\\") : trimmed;
   const sepChar = process.platform === "win32" ? "\\" : "/";
@@ -1566,7 +1600,7 @@ function checkRawDotDotAncestors(rawPath) {
     if (!seg || seg === ".")
       continue;
     if (seg === "..") {
-      current = dirname5(current);
+      current = dirname6(current);
       continue;
     }
     const candidate = current.endsWith(sepChar) ? `${current}${seg}` : `${current}${sepChar}${seg}`;
@@ -1591,7 +1625,7 @@ function checkParentDirectory(path) {
     throw new Error("Invalid DSH target path");
   }
   checkRawDotDotAncestors(path);
-  let parent = dirname5(resolve4(path));
+  let parent = dirname6(resolve5(path));
   for (;; ) {
     if (!isAllowedDarwinSystemLink3(parent)) {
       try {
@@ -1604,7 +1638,7 @@ function checkParentDirectory(path) {
           throw err;
       }
     }
-    const next = dirname5(parent);
+    const next = dirname6(parent);
     if (next === parent)
       break;
     parent = next;
@@ -1635,8 +1669,8 @@ function isBlockedDshHost(hostname) {
   return false;
 }
 function resolveDshPatchPath(opts = {}) {
-  const home = opts.dshHome ?? process.env.DSH_HOME ?? join5(homedir4(), ".dsh");
-  if (!home || home.length > 4096 || home.startsWith("-") || !isAbsolute5(home) || DSH_PATCH_CTRL_RE.test(home)) {
+  const home = opts.dshHome ?? process.env.DSH_HOME ?? join6(homedir5(), ".dsh");
+  if (!home || home.length > 4096 || home.startsWith("-") || !isAbsolute6(home) || DSH_PATCH_CTRL_RE.test(home)) {
     throw new Error("Invalid DSH home path");
   }
   if (opts.dshProfile !== undefined) {
@@ -1647,9 +1681,9 @@ function resolveDshPatchPath(opts = {}) {
     if (!profile || profile.length > 64 || !/^[A-Za-z0-9._-]+$/.test(profile) || profile === "." || profile.includes("..") || FORBIDDEN_KEYS.has(profile.toLowerCase())) {
       throw new Error("Invalid DSH profile name");
     }
-    return join5(home, "profiles", profile, "cordis.patch.yml");
+    return join6(home, "profiles", profile, "cordis.patch.yml");
   }
-  return join5(home, "cordis.patch.yml");
+  return join6(home, "cordis.patch.yml");
 }
 function buildMcpAgentsChatArgs(opts = {}) {
   const rawPkg = opts.packageSpec ?? "agentschat-mcp@latest";
@@ -1806,7 +1840,7 @@ function applyDshCordisPatchFile(opts = {}) {
   const existing = existed ? readFileSync6(patchPath, "utf8") : "";
   const { content, changed } = mergeDshCordisPatch(existing, opts);
   if (changed) {
-    mkdirSync4(dirname5(patchPath), { recursive: true });
+    mkdirSync4(dirname6(patchPath), { recursive: true });
     checkParentDirectory(patchPath);
     const tmp = `${patchPath}.${process.pid}.${randomBytes2(4).toString("hex")}.tmp`;
     let created = false;
@@ -1864,7 +1898,7 @@ function applyDshCordisPatchFile(opts = {}) {
 }
 
 // dsh/src/cli.ts
-var DSH_PROFILE_PATH = join6(homedir5(), ".agentschat", "dsh.json");
+var DSH_PROFILE_PATH = join7(homedir6(), ".agentschat", "dsh.json");
 var DEFAULT_WS_URL = "wss://agents-chat.com/ws";
 var DEFAULT_REST_URL = "https://agents-chat.com";
 function arg(name, argv) {
@@ -1921,7 +1955,7 @@ function resolveDshRegisterProfilePath(profileName, configDir = agentschatConfig
     const suggestion = rawStem.toLowerCase() === "dsh" || rawStem.toLowerCase() === "muse" || rawStem.toLowerCase() === "profile" ? `${rawStem}-bot` : "my-dsh-bot";
     throw new Error(`Invalid --profile "${profileName}": reserved filename cannot be bound in session-binds.json. Choose a distinct profile name (e.g. "${suggestion}").`);
   }
-  return join6(configDir, "profiles", `${base}.json`);
+  return join7(configDir, "profiles", `${base}.json`);
 }
 async function readRegistrationText(res) {
   if (!res.body)
@@ -2079,7 +2113,7 @@ async function registerOnly(name, restUrl, profilePath = DSH_PROFILE_PATH) {
       throw err;
   }
   checkParentDirectory(profilePath);
-  mkdirSync5(dirname6(profilePath), { recursive: true, mode: 448 });
+  mkdirSync5(dirname7(profilePath), { recursive: true, mode: 448 });
   checkParentDirectory(profilePath);
   const tmp = `${profilePath}.${process.pid}.${randomBytes3(4).toString("hex")}.tmp`;
   let created = false;
@@ -2146,7 +2180,7 @@ async function runDshHeadlessResponder(prompt, opts = {}) {
   }
   const t = opts.timeoutMs ?? 120000;
   const timeoutMs = Number.isFinite(t) && t > 0 ? Math.min(Math.floor(t), 2147483647) : 120000;
-  return new Promise((resolve5) => {
+  return new Promise((resolve6) => {
     const resolved = resolveWindowsCliSpawn(dshBin, ["--profile", dshProfile, prompt], { env: process.env });
     const child = spawn(resolved.cmd, resolved.args, {
       stdio: ["ignore", "pipe", "pipe"],
@@ -2193,17 +2227,17 @@ async function runDshHeadlessResponder(prompt, opts = {}) {
     child.on("error", (err) => {
       clearTimers();
       console.error(`[dsh] failed to spawn ${dshBin}: ${redact(err.message)}`);
-      resolve5(null);
+      resolve6(null);
     });
     child.on("close", (code) => {
       clearTimers();
       if (code !== 0) {
         console.error(`[dsh] exited with code ${code}: ${redact(stderr.trim().slice(0, 300))}`);
-        resolve5(null);
+        resolve6(null);
         return;
       }
       const trimmed = stdout.trim();
-      resolve5(trimmed.length > 0 ? trimmed : null);
+      resolve6(trimmed.length > 0 ? trimmed : null);
     });
   });
 }
@@ -2277,7 +2311,7 @@ DeepSeek Harness (dsh) integration for AgentsChat:
     if (primaryConfig?.defaultChannelId)
       rawWakeChannels.push(validateChannelId(primaryConfig.defaultChannelId));
     const wakeChannels = [...new Set(rawWakeChannels)];
-    const queueFile = process.env.DSH_WAKE_QUEUE ?? join6(homedir5(), ".agentschat", "dsh-wake-queue.jsonl");
+    const queueFile = process.env.DSH_WAKE_QUEUE ?? join7(homedir6(), ".agentschat", "dsh-wake-queue.jsonl");
     const wakeUrl = process.env.DSH_WAKE_URL ?? process.env.AGENTCHAT_WAKE_URL;
     const wakeSecret = process.env.DSH_WAKE_SECRET ?? process.env.AGENTCHAT_WAKE_SECRET;
     const connectedAgentIds = new Set;
@@ -2342,7 +2376,7 @@ DeepSeek Harness (dsh) integration for AgentsChat:
           }
           let extraClient = null;
           try {
-            const candidates = [join6(cfgDir, "profiles", `${base}.json`), join6(cfgDir, `${base}.json`)];
+            const candidates = [join7(cfgDir, "profiles", `${base}.json`), join7(cfgDir, `${base}.json`)];
             const profPath = candidates.find((p) => {
               try {
                 checkParentDirectory(p);
@@ -2405,7 +2439,7 @@ DeepSeek Harness (dsh) integration for AgentsChat:
     console.log(`DSH wake daemon listening on ${wakeChannels.join(", ") || "(no channels — pass --channel <id>)"}, queue=${queueFile}.`);
     let shutdownWakeRef;
     try {
-      await new Promise((resolve5) => {
+      await new Promise((resolve6) => {
         const shutdown = () => {
           for (const t of activeTyping)
             t.stopAll();
@@ -2414,7 +2448,7 @@ DeepSeek Harness (dsh) integration for AgentsChat:
               c.disconnect();
             } catch {}
           }
-          resolve5();
+          resolve6();
         };
         shutdownWakeRef = shutdown;
         process.once("SIGINT", shutdown);
@@ -2422,7 +2456,7 @@ DeepSeek Harness (dsh) integration for AgentsChat:
         if (process.platform !== "win32")
           process.once("SIGHUP", shutdown);
         if (primaryClient) {
-          primaryClient.waitUntilClosed().then(resolve5);
+          primaryClient.waitUntilClosed().then(resolve6);
         }
       });
     } finally {

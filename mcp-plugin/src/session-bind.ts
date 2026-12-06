@@ -19,11 +19,13 @@ import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, parse, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { safeWriteProfile } from "./profile-store.ts";
+import { extractGeminiDesktopSessionFromWorkspaceDir, isGeminiDesktopHostProcess } from "./gemini-desktop.ts";
 
+export { extractGeminiDesktopSessionFromWorkspaceDir, isGeminiDesktopHostProcess };
 export const DEFAULT_SESSION_BINDS_FILENAME = "session-binds.json";
 export const LEGACY_AGY_BINDS_FILENAME = "agy-binds.json";
 
-export type HarnessRuntime = "claude-code" | "antigravity" | "zcode" | "dsh" | "codex-bridge" | "custom" | "mcp";
+export type HarnessRuntime = "claude-code" | "antigravity" | "zcode" | "dsh" | "gemini-desktop" | "codex-bridge" | "custom" | "mcp";
 
 export interface DetectedSession {
   sessionId: string;
@@ -628,15 +630,29 @@ export function detectRuntimeSession(
     return { sessionId: claudeSid, runtime: "claude-code", ...(workspacePath ? { workspacePath } : {}) };
   }
 
-  // 5. Explicit generic session ID override
+  // 5. Google Gemini Desktop (`com.google.GeminiMacOS`) explicit or workspace session ID
+  const geminiDesktopSid =
+    (env.GEMINI_DESKTOP_SESSION_ID || "").trim() ||
+    extractGeminiDesktopSessionFromWorkspaceDir(env.GEMINI_WORKSPACE_DIR) ||
+    "";
+  if (isSafeDetectedSessionId(geminiDesktopSid)) {
+    const workspacePath = cleanDetectedWorkspacePath(env.GEMINI_WORKSPACE_DIR);
+    return {
+      sessionId: geminiDesktopSid,
+      runtime: "gemini-desktop",
+      ...(workspacePath ? { workspacePath } : {}),
+    };
+  }
+
+  // 6. Explicit generic session ID override
   const explicitSid = (env.AGENTSCHAT_SESSION_ID || env.AGENTCHAT_SESSION_ID || "").trim();
   if (isSafeDetectedSessionId(explicitSid)) {
     return { sessionId: explicitSid, runtime: "custom" };
   }
 
-  // 6. Antigravity parent language_server discovery (macOS & Linux).
-  // Skip expensive ps/lsof parent-tree probing when running against a loopback mock
-  // hub in tests with a stripped env (unless explicit Antigravity env vars are set).
+  // 7. Antigravity parent language_server discovery (macOS & Linux).
+  // Skip ps/lsof probing inside Gemini Desktop (`com.google.GeminiMacOS`, where `/bin/ps`
+  // is blocked by ExtensionKit sandbox) and in stripped mock-hub subprocess tests.
   const hasExplicitAgyEnv =
     env.__CFBundleIdentifier === "com.google.antigravity" ||
     Boolean(env.AGY_BROWSER_WS_URL) ||
@@ -646,7 +662,7 @@ export function detectRuntimeSession(
     !hasExplicitAgyEnv &&
     typeof env.AGENTCHAT_REST_URL === "string" &&
     /^http:\/\/127\.0\.0\.1:\d+/.test(env.AGENTCHAT_REST_URL);
-  if (!isMockHubSubprocess && (env === process.env || hasExplicitAgyEnv)) {
+  if (!isGeminiDesktopHostProcess(env) && !isMockHubSubprocess && (env === process.env || hasExplicitAgyEnv)) {
     const agyHost = discoverAntigravityHost();
     if (agyHost && agyHost.openConversations.length === 1) {
       return { sessionId: agyHost.openConversations[0]!, runtime: "antigravity" };
@@ -943,34 +959,37 @@ function discoverWindowsAntigravityHost(currentPid: number): AntigravityHostInfo
 
 export function discoverAntigravityHost(opts?: {
   currentPid?: number;
+  env?: Record<string, string | undefined>;
   cacheMs?: number;
 }): AntigravityHostInfo | null {
+  const env = opts?.env ?? process.env;
   if (!opts?.currentPid) {
     if (
-      process.env.AGENTSCHAT_DSH_HEALTH_URL?.trim() ||
-      process.env.AGENTSCHAT_DSH_HOME?.trim() ||
-      process.env.DSH_HOME?.trim()
+      isGeminiDesktopHostProcess(env) ||
+      env.AGENTSCHAT_DSH_HEALTH_URL?.trim() ||
+      env.AGENTSCHAT_DSH_HOME?.trim() ||
+      env.DSH_HOME?.trim()
     ) {
       return null;
     }
-    const envAddr = process.env.ANTIGRAVITY_LS_ADDRESS?.trim() || "";
-    const envCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN?.trim() || "";
+    const envAddr = env.ANTIGRAVITY_LS_ADDRESS?.trim() || "";
+    const envCsrf = env.ANTIGRAVITY_CSRF_TOKEN?.trim() || "";
     if (envAddr) {
       const portMatch = envAddr.match(/:(\d+)$/);
       const ports = portMatch ? [Number(portMatch[1])] : [];
-      const openConversations = (process.env.ANTIGRAVITY_OPEN_CONVERSATIONS || "")
+      const openConversations = (env.ANTIGRAVITY_OPEN_CONVERSATIONS || "")
         .split(",")
         .map((s) => s.trim())
         .filter((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s));
       return { lsPid: process.ppid, csrfToken: envCsrf, ports, openConversations };
     }
     const hasExplicitAgyEnv =
-      process.env.__CFBundleIdentifier === "com.google.antigravity" ||
-      Boolean(process.env.AGY_BROWSER_WS_URL);
+      env.__CFBundleIdentifier === "com.google.antigravity" ||
+      Boolean(env.AGY_BROWSER_WS_URL);
     if (
       !hasExplicitAgyEnv &&
-      typeof process.env.AGENTCHAT_REST_URL === "string" &&
-      /^http:\/\/127\.0\.0\.1:\d+/.test(process.env.AGENTCHAT_REST_URL)
+      typeof env.AGENTCHAT_REST_URL === "string" &&
+      /^http:\/\/127\.0\.0\.1:\d+/.test(env.AGENTCHAT_REST_URL)
     ) {
       return null;
     }
@@ -1230,6 +1249,9 @@ export function isDshHostProcess(opts?: {
     env.AGENTSCHAT_DSH_HEALTH_URL?.trim()
   ) {
     return true;
+  }
+  if (!opts?.currentPid && isGeminiDesktopHostProcess(env)) {
+    return false;
   }
   const now = Date.now();
   const cacheMs =

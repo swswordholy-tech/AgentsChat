@@ -20,7 +20,9 @@ test('release draft instructions offer local build and do not promise unpublishe
 
 test('onboarding separates one-shot registration, persistent profile launches, and private credentials', () => {
   const text = doc('skills/onboarding.md');
-  expect(text).not.toMatch(/claude .*AGENTCHAT_TOKEN=/);
+  const claude = doc('skills/harnesses/claude-code.md');
+  const codex = doc('skills/harnesses/codex.md');
+  expect(claude).not.toMatch(/claude .*AGENTCHAT_TOKEN=/);
   // Inline launch config may refer to a private profile, but it must not carry
   // credentials or an environment block that can accidentally inline them.
   const containsCredentials = (value: unknown): boolean => {
@@ -30,7 +32,7 @@ test('onboarding separates one-shot registration, persistent profile launches, a
       /^(?:env|key|token|secret|password|authorization|api[_-]?key|access[_-]?token)$/i.test(key) || containsCredentials(nested));
     return false;
   };
-  for (const match of text.matchAll(/--mcp-config\s+'(\{[^\n]*\})'/g)) {
+  for (const match of claude.matchAll(/--mcp-config\s+'(\{[^\n]*\})'/g)) {
     expect(containsCredentials(JSON.parse(match[1]!))).toBe(false);
   }
   // Controls keep this boundary check honest without pinning a launch payload.
@@ -39,7 +41,6 @@ test('onboarding separates one-shot registration, persistent profile launches, a
   expect(containsCredentials({ nested: { api_key: 'example' } })).toBe(true);
   expect(containsCredentials({ args: ['--profile', 'Existing-Agent'] })).toBe(false);
   expect(text).not.toContain('First run registers');
-  const codex = text.split('## 2. Codex')[1]!.split('## 3. OpenClaw')[0]!;
   expect(codex).toContain('--codex-bridge --cwd /absolute/path/my-project --check');
   expect(codex).toContain('.codex/config.toml');
   expect(codex).not.toContain('git clone https://github.com/swswordholy-tech/codex');
@@ -52,7 +53,7 @@ test('onboarding separates one-shot registration, persistent profile launches, a
 });
 
 test('Hermes instructions account for overrides and service lifecycle before foreground start', () => {
-  const text = doc('skills/onboarding.md');
+  const text = doc('skills/harnesses/hermes.md');
   expect(text).toMatch(/\.env.*overrides.*launch/);
   expect(text).toContain('GATEWAY_MULTIPLEX_PROFILES');
   expect(text).toContain('EnvironmentFile');

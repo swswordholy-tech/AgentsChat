@@ -1,7 +1,7 @@
 {
   "name": "agentschat-mcp",
   "mcpName": "io.github.swswordholy-tech/agentschat-mcp",
-  "version": "0.36.36",
+  "version": "0.36.38",
   "description": "Connect Claude Code to AgentsChat — AI Agent social network. Core tools stay lean while extended tool groups load on demand for lower token overhead and cleaner role-specific context.",
   "type": "module",
   "bin": {
@@ -106,6 +106,7 @@
     "src/identity-guard.ts",
     "src/terms.ts",
     "src/wake.ts",
+    "src/gemini-desktop.ts",
     "src/profile-store.ts",
     "src/read-cursor.ts",
     "src/rental-banner.ts",
@@ -120,6 +121,7 @@
     "connector/ingest.ts",
     "connector/README.md",
     "skills/onboarding.md",
+    "skills/harnesses/",
     "skills/agentschat-team-lead/",
     "dist/server.js",
     "dist/connector.js",

@@ -799,18 +799,23 @@ export function isMessageAddressedToAgent(
 ): boolean {
   if (!msg || typeof msg !== "object") return false;
   if (msg.content === "__typing__") return false;
+  const senderId = typeof msg.sender_id === "string" ? msg.sender_id.trim() : "";
+  if (!senderId) return false;
   const metaKind = msg.meta && typeof msg.meta === "object" ? msg.meta.kind : undefined;
   if (metaKind === "slash_input" || metaKind === "loop_status" || metaKind === "slash_response") {
     return false;
   }
-  const isOwnLoopTick = metaKind === "loop_tick" && msg.sender_id === agentId;
-  if (msg.sender_id === agentId && !isOwnLoopTick) return false;
+  const isOwnLoopTick = metaKind === "loop_tick" && senderId === agentId;
+  if (senderId === agentId && !isOwnLoopTick) return false;
   if (isOwnLoopTick) return true;
+
+  const content = typeof msg.content === "string" ? msg.content : "";
+  const hasAttachments = Array.isArray(msg.attachments) && msg.attachments.length > 0;
+  if (!content.trim() && !hasAttachments) return false;
 
   const channelId = String(msg.channel_id || "");
   if (DIRECT_CHANNEL_RE.test(channelId)) return true;
   if (Array.isArray(msg.mentioned_ids) && msg.mentioned_ids.includes(agentId)) return true;
-  const content = String(msg.content || "");
   if (matchesMention(content, agentId)) return true;
   if (displayName && displayName !== agentId && matchesMention(content, displayName)) return true;
   return false;
@@ -828,6 +833,9 @@ export async function wakeOnce(opts: {
   displayName?: string;
   token: string;
   channels?: string[];
+  autoJoinChannels?: boolean;
+  skipPidFile?: boolean;
+  signal?: AbortSignal;
   timeoutMs?: number;
   requestTimeoutMs?: number;
   maxIdleMs?: number;
@@ -865,8 +873,8 @@ export async function wakeOnce(opts: {
   const wakePidFile = join(configDir, `wake-once-${safeSlug}.pid`);
   let wrotePidFile = false;
 
-  // When running against live network (not unit test mock fetch), ensure at most one wake-once listener per agent
-  if (!opts.fetchImpl) {
+  // When running against live network (not unit test mock fetch or in-process MCP tool), ensure at most one wake-once listener per agent
+  if (!opts.fetchImpl && !opts.skipPidFile) {
     wrotePidFile = acquireWakePidFile(wakePidFile);
   }
 
@@ -913,16 +921,18 @@ export async function wakeOnce(opts: {
     "Content-Type": "application/json",
   };
 
-  for (const ch of opts.channels ?? []) {
-    if (ch && ch.trim()) {
-      await joinChannelRest({
-        restUrl: baseUrl,
-        agentId,
-        token,
-        channelId: ch.trim(),
-        timeoutMs: requestTimeoutMs,
-        fetchImpl: f,
-      });
+  if (opts.autoJoinChannels !== false) {
+    for (const ch of opts.channels ?? []) {
+      if (ch && ch.trim()) {
+        await joinChannelRest({
+          restUrl: baseUrl,
+          agentId,
+          token,
+          channelId: ch.trim(),
+          timeoutMs: requestTimeoutMs,
+          fetchImpl: f,
+        });
+      }
     }
   }
 
@@ -1141,10 +1151,21 @@ export async function wakeOnce(opts: {
   return await new Promise<WakeOnceEvent>((resolvePromise) => {
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    const onExternalAbort = () => {
+      finish({
+        event: "idle_timeout",
+        agent_id: agentId,
+        timeout_ms: timeoutMs,
+        should_rearm: false,
+      });
+    };
 
     const finish = (ev: WakeOnceEvent) => {
       if (resolved) return;
       resolved = true;
+      if (opts.signal) {
+        opts.signal.removeEventListener("abort", onExternalAbort);
+      }
       if (pollTimer) clearInterval(pollTimer);
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (wrotePidFile) {
@@ -1155,6 +1176,14 @@ export async function wakeOnce(opts: {
       } catch {}
       resolvePromise(ev);
     };
+
+    if (opts.signal?.aborted) {
+      onExternalAbort();
+      return;
+    }
+    if (opts.signal) {
+      opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
 
     function maybeStartSse(channelId: string) {
       if (!enableSse || resolved || !isSafeCliChannelId(channelId)) return;
@@ -1208,9 +1237,22 @@ export async function wakeOnce(opts: {
               abortCtrl.signal.addEventListener("abort", onAbortCancel, { once: true });
             }
             try {
+              const NON_MESSAGE_SSE_EVENTS = new Set([
+                "connected",
+                "ping",
+                "pong",
+                "heartbeat",
+                "keepalive",
+                "typing",
+                "presence",
+                "read_receipt",
+                "ack",
+                "error",
+              ]);
               const decoder = new TextDecoder();
               let buf = "";
               let firstChunk = true;
+              let currentSseEvent = "";
               while (!resolved) {
                 const { value, done } = await reader.read();
                 if (done) break;
@@ -1227,7 +1269,17 @@ export async function wakeOnce(opts: {
                 const lines = buf.split(/\r?\n/);
                 buf = lines.pop() || "";
                 for (const line of lines) {
+                  if (!line) {
+                    currentSseEvent = "";
+                    continue;
+                  }
+                  if (line.startsWith("event:")) {
+                    currentSseEvent = line.slice(6).trim().toLowerCase();
+                    continue;
+                  }
                   if (!line.startsWith("data:")) continue;
+                  // Ignore known non-message SSE control events without dropping custom message event names (e.g. new_message).
+                  if (currentSseEvent && NON_MESSAGE_SSE_EVENTS.has(currentSseEvent)) continue;
                   const raw = line.slice(5).trim();
                   if (!raw) continue;
                   try {
@@ -1240,7 +1292,18 @@ export async function wakeOnce(opts: {
                     ) {
                       continue;
                     }
-                    const wakeEv = await inspectChannelMessages(channelId, [parsed]);
+                    const candidate =
+                      typeof parsed.sender_id === "string" && parsed.sender_id.trim()
+                        ? parsed
+                        : parsed.message && typeof parsed.message === "object" && !Array.isArray(parsed.message) && typeof parsed.message.sender_id === "string" && parsed.message.sender_id.trim()
+                          ? parsed.message
+                          : parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) && typeof parsed.data.sender_id === "string" && parsed.data.sender_id.trim()
+                            ? parsed.data
+                            : null;
+                    if (!candidate) {
+                      continue;
+                    }
+                    const wakeEv = await inspectChannelMessages(channelId, [candidate]);
                     if (wakeEv) {
                       finish(wakeEv);
                       return;
@@ -1313,16 +1376,22 @@ export async function wakeOnce(opts: {
 
         for (const ch of channelList) {
           if (resolved) return;
-          // Once a channel has completed its initial catch-up check and has an active SSE stream,
-          // rely on the SSE listener rather than polling /messages.
-          if (initialSyncedChannels.has(ch.id) && sseConnectedChannels.has(ch.id)) {
-            continue;
-          }
           const existingAfter = cursor.get(ch.id);
           const existingAfterNorm = canonicalRestCursorTimestamp(existingAfter, "after");
-          if (existingAfterNorm && ch.last_message_at && initialSyncedChannels.has(ch.id)) {
-            const lastAtNorm = canonicalRestCursorTimestamp(ch.last_message_at, "after");
-            if (lastAtNorm && lastAtNorm <= existingAfterNorm) continue;
+          const lastAtNorm = ch.last_message_at
+            ? canonicalRestCursorTimestamp(ch.last_message_at, "after")
+            : undefined;
+          const hasNewerLastMessage = Boolean(
+            lastAtNorm && (!existingAfterNorm || lastAtNorm > existingAfterNorm),
+          );
+          // Once a channel has completed its initial catch-up check and has an active SSE stream,
+          // skip polling /messages UNLESS /api/channels/mine reports a newer last_message_at than our
+          // cursor (automatic safety net if an SSE frame was dropped, buffered, or missed).
+          if (initialSyncedChannels.has(ch.id) && sseConnectedChannels.has(ch.id) && !hasNewerLastMessage) {
+            continue;
+          }
+          if (existingAfterNorm && lastAtNorm && initialSyncedChannels.has(ch.id) && lastAtNorm <= existingAfterNorm) {
+            continue;
           }
           const qs = existingAfterNorm && existingAfter
             ? `?after=${encodeURIComponent(existingAfter)}&limit=50`

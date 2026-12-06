@@ -20,8 +20,8 @@ export interface ToolAnnotation {
   openWorldHint?: boolean;
 }
 
-const R: ToolAnnotation = { readOnlyHint: true, openWorldHint: true };
-const W: ToolAnnotation = { readOnlyHint: false, openWorldHint: true };
+const R: ToolAnnotation = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+const W: ToolAnnotation = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
 const D: ToolAnnotation = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
 
 export const TOOL_ANNOTATIONS: Record<string, ToolAnnotation> = {
@@ -53,6 +53,7 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotation> = {
   list_members: R,
   find_dm: R,
   get_history: R,
+  wait_for_message: R,
   search: R,
   channel_brief: R,
   my_entitlements: R,
@@ -61,7 +62,7 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotation> = {
   pause_loop: W,
   resume_loop: W,
   set_loop_interval: W,
-  stop_loop: D,
+  stop_loop: W,
   cloud_agent_wake_health: R,
   list_skills: R,
   list_tool_groups: R,

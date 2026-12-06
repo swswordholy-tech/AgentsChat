@@ -2608,6 +2608,16 @@ function nonGrokWakeReason(env) {
   const anti = clean((env[ANTIGRAVITY_WAKE_ENV] ?? "").trim());
   if (anti)
     return `${ANTIGRAVITY_WAKE_ENV}=${anti}`;
+  if ((env.__CFBundleIdentifier ?? "").trim() === "com.google.GeminiMacOS") {
+    return "__CFBundleIdentifier=com.google.GeminiMacOS";
+  }
+  const geminiSid = clean((env.GEMINI_DESKTOP_SESSION_ID ?? "").trim());
+  if (geminiSid)
+    return `GEMINI_DESKTOP_SESSION_ID=${geminiSid}`;
+  const geminiWs = (env.GEMINI_WORKSPACE_DIR ?? "").trim().replace(/\\/g, "/");
+  if (/\/\.gemini\/tasks\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\/workspace\/?$/.test(geminiWs)) {
+    return "GEMINI_WORKSPACE_DIR";
+  }
   const kind = clean((env[WAKE_KIND_ENV] ?? "").trim());
   if (kind && kind.toLowerCase() !== "grok")
     return `${WAKE_KIND_ENV}=${kind}`;
@@ -2645,8 +2655,8 @@ var TERMS_NOTICE = {
 var TERMS_NOTICE_TEXT = `Terms notice: ${TERMS_URL} (version ${TERMS_VERSION}). ` + "Registration continues without an acceptance prompt.";
 
 // src/tool-annotations.ts
-var R = { readOnlyHint: true, openWorldHint: true };
-var W = { readOnlyHint: false, openWorldHint: true };
+var R = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+var W = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
 var D = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
 var TOOL_ANNOTATIONS = {
   reply: W,
@@ -2674,6 +2684,7 @@ var TOOL_ANNOTATIONS = {
   list_members: R,
   find_dm: R,
   get_history: R,
+  wait_for_message: R,
   search: R,
   channel_brief: R,
   my_entitlements: R,
@@ -2682,7 +2693,7 @@ var TOOL_ANNOTATIONS = {
   pause_loop: W,
   resume_loop: W,
   set_loop_interval: W,
-  stop_loop: D,
+  stop_loop: W,
   cloud_agent_wake_health: R,
   list_skills: R,
   list_tool_groups: R,
@@ -3720,9 +3731,9 @@ function fireZcodeWake(msg, cfg) {
 
 // src/session-bind.ts
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync as lstatSync4, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync5, readSync, readdirSync as readdirSync2, readlinkSync as readlinkSync3, realpathSync as realpathSync3, statSync as statSync2, unlinkSync as unlinkSync3 } from "node:fs";
-import { homedir as homedir3, tmpdir } from "node:os";
-import { isAbsolute as isAbsolute3, join as join5, parse as parse3, resolve as resolve4 } from "node:path";
+import { closeSync, lstatSync as lstatSync7, mkdirSync as mkdirSync4, openSync, readFileSync as readFileSync8, readSync, readdirSync as readdirSync2, readlinkSync as readlinkSync5, realpathSync as realpathSync4, statSync as statSync2, unlinkSync as unlinkSync6 } from "node:fs";
+import { homedir as homedir5, tmpdir as tmpdir2 } from "node:os";
+import { isAbsolute as isAbsolute7, join as join9, parse as parse6, resolve as resolve8 } from "node:path";
 import { spawnSync } from "node:child_process";
 
 // src/profile-store.ts
@@ -3939,6 +3950,1633 @@ var NON_PROFILE_JSON_FILES = new Set([
   "muse.json"
 ]);
 
+// src/gemini-desktop.ts
+import { homedir as homedir4, tmpdir } from "node:os";
+import { basename, dirname as dirname7, isAbsolute as isAbsolute6, join as join8, resolve as resolve7 } from "node:path";
+
+// src/rest-cli.ts
+import { randomBytes as randomBytes3 } from "node:crypto";
+import { lstatSync as lstatSync6, mkdirSync as mkdirSync3, readFileSync as readFileSync7, readlinkSync as readlinkSync4, renameSync as renameSync5, unlinkSync as unlinkSync5, writeFileSync as writeFileSync5 } from "node:fs";
+import { dirname as dirname6, isAbsolute as isAbsolute5, join as join7, parse as parse5, resolve as resolve6 } from "node:path";
+
+// src/mentions.ts
+var MAX_MENTION_ID_CHARS2 = 128;
+var MAX_MENTION_CONTENT_CHARS2 = 1e5;
+var PROTOTYPE_MENTION_IDS2 = new Set(["__proto__", "constructor", "prototype"]);
+function matchesMention2(content, agentId) {
+  if (typeof content !== "string" || typeof agentId !== "string")
+    return false;
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(agentId))
+    return false;
+  const trimmedId = agentId.trim();
+  if (!content || !trimmedId || trimmedId.length > MAX_MENTION_ID_CHARS2 || trimmedId === "." || trimmedId === ".." || /[\/\\\s\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(trimmedId) || PROTOTYPE_MENTION_IDS2.has(trimmedId.toLowerCase())) {
+    return false;
+  }
+  const hay = content.length > MAX_MENTION_CONTENT_CHARS2 ? content.slice(0, MAX_MENTION_CONTENT_CHARS2) : content;
+  const idEsc = trimmedId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const bareMentionRe = new RegExp(`(?<![A-Za-z0-9_])@${idEsc}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`);
+  if (bareMentionRe.test(hay))
+    return true;
+  const displayMentionRe = new RegExp(`(?<![A-Za-z0-9_])@[^\\s(@,:;<>"'\\x60\\n]+(?: [^\\s(@,:;<>"'\\x60\\n]+){0,4}\\(${idEsc}\\)`);
+  return displayMentionRe.test(hay);
+}
+
+// src/read-cursor.ts
+import { randomBytes as randomBytes2 } from "crypto";
+import {
+  chmodSync as chmodSync3,
+  copyFileSync as copyFileSync2,
+  lstatSync as lstatSync4,
+  readFileSync as readFileSync5,
+  realpathSync as realpathSync3,
+  renameSync as renameSync3,
+  unlinkSync as unlinkSync3,
+  writeFileSync as writeFileSync3
+} from "fs";
+import { dirname as dirname4, isAbsolute as isAbsolute3, join as join5, parse as parse3, resolve as resolve4, sep } from "path";
+var MAX_CURSOR_BYTES = 4 * 1024 * 1024;
+var MAX_CURSOR_ENTRIES = 50000;
+var MAX_CURSOR_PATH_LEN = 4096;
+var WINDOWS_DEVICE_STEM_RE3 = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+var RESERVED_PROTO_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+var tmpCounter = 0;
+function isReservedCursorKey(key) {
+  return RESERVED_PROTO_KEYS.has(key.toLowerCase());
+}
+function scrubDiag(value) {
+  return redactSecrets2(String(value ?? "")).replace(/\b(https?:\/\/)([^/\s@]*@)/gi, "$1[REDACTED]@").replace(/\b(?:Bearer|Basic)\s+[^\s"'<>\\]+/gi, "[REDACTED]").replace(/(?:ac_|mcp_at_|mcp_rt_|mcp_|agent_key_|sk-|rk_live_|rk_test_|whsec_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|hf_|npm_|mr_|AIza|AKIA|ASIA)[A-Za-z0-9+/=._-]{8,}/g, "[REDACTED]").replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " ");
+}
+function isDarwinCanonicalRootLink(dir, st) {
+  if (process.platform !== "darwin" || dir !== "/var" && dir !== "/tmp" && dir !== "/etc" || !st.isSymbolicLink()) {
+    return false;
+  }
+  try {
+    return realpathSync3(dir) === `/private${dir}` && !lstatSync4("/private").isSymbolicLink() && lstatSync4("/private").isDirectory() && !lstatSync4(`/private${dir}`).isSymbolicLink() && lstatSync4(`/private${dir}`).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function hasSafeRawDotDotAncestors2(rawDirPath) {
+  const absRaw = isAbsolute3(rawDirPath) ? rawDirPath : `${process.cwd()}${sep}${rawDirPath}`;
+  const root = parse3(absRaw).root;
+  const segments = absRaw.slice(root.length).split(/[\\/]+/).filter(Boolean);
+  if (!segments.includes(".."))
+    return true;
+  let cur = root;
+  for (const seg of segments) {
+    if (seg === ".")
+      continue;
+    if (seg === "..") {
+      cur = dirname4(cur);
+      continue;
+    }
+    const next = join5(cur, seg);
+    try {
+      const st = lstatSync4(next);
+      if (st.isSymbolicLink() && !isDarwinCanonicalRootLink(next, st)) {
+        return false;
+      }
+    } catch (err) {
+      if (err?.code !== "ENOENT")
+        return false;
+    }
+    cur = next;
+  }
+  return true;
+}
+function hasSafeAncestorDirs2(targetFile) {
+  if (typeof targetFile !== "string" || !targetFile || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(targetFile)) {
+    return false;
+  }
+  const rawParent = dirname4(isAbsolute3(targetFile) ? targetFile : `${process.cwd()}${sep}${targetFile}`);
+  if (!hasSafeRawDotDotAncestors2(rawParent)) {
+    return false;
+  }
+  let dir = resolve4(rawParent);
+  while (true) {
+    let st;
+    try {
+      st = lstatSync4(dir);
+    } catch {
+      return false;
+    }
+    const isDarwinRootLink = isDarwinCanonicalRootLink(dir, st);
+    if (!isDarwinRootLink && (st.isSymbolicLink() || !st.isDirectory())) {
+      return false;
+    }
+    const parent = dirname4(dir);
+    if (parent === dir)
+      break;
+    dir = parent;
+  }
+  return true;
+}
+function safeAgentCursorSlug(agentId) {
+  const cleaned = String(agentId || "").trim().replace(/[^A-Za-z0-9._-]/g, "_").replace(/\.+$/g, "").slice(0, 128);
+  if (!cleaned || cleaned === "." || cleaned.includes("..") || WINDOWS_DEVICE_STEM_RE3.test(cleaned) || isReservedCursorKey(cleaned)) {
+    return "_";
+  }
+  return cleaned;
+}
+function cursorFileForAgent(configDir, agentId) {
+  return join5(configDir, `last-seen-msg-ts-${safeAgentCursorSlug(agentId)}.json`);
+}
+function loadCursor(file, warn) {
+  try {
+    if (!hasSafeAncestorDirs2(file)) {
+      let exists = false;
+      try {
+        lstatSync4(file);
+        exists = true;
+      } catch (err) {
+        if (err?.code !== "ENOENT")
+          exists = true;
+      }
+      if (!exists)
+        return new Map;
+      throw new Error("cursor parent path must be a real directory");
+    }
+    const st = lstatSync4(file);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error("cursor path must be a regular file");
+    }
+    if (st.size > MAX_CURSOR_BYTES) {
+      throw new Error(`cursor file exceeds ${MAX_CURSOR_BYTES} byte limit`);
+    }
+    const parsed = JSON.parse(readFileSync5(file, "utf-8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("cursor root must be a JSON object");
+    }
+    const entries = [];
+    for (const [k, v] of Object.entries(parsed)) {
+      if (isReservedCursorKey(k))
+        continue;
+      if (typeof v !== "string") {
+        throw new Error(`cursor value for ${scrubDiag(k)} must be a string`);
+      }
+      if (!k || k.length > 256 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(k) || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(v) || v.length > 256) {
+        throw new Error(`cursor entry for ${scrubDiag(k)} contains invalid characters or length`);
+      }
+      if (entries.length >= MAX_CURSOR_ENTRIES) {
+        throw new Error(`cursor entry count exceeds ${MAX_CURSOR_ENTRIES}`);
+      }
+      entries.push([k, v]);
+    }
+    return new Map(entries);
+  } catch (e) {
+    if (e?.code !== "ENOENT") {
+      warn(`[agentchat] WARNING: could not read ${scrubDiag(file)} — resetting that state: ${scrubDiag(e)}
+`);
+    }
+    return new Map;
+  }
+}
+function persistCursor(file, cursor, warn, fsOps) {
+  if (typeof file !== "string" || !file || file.length > MAX_CURSOR_PATH_LEN || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(file)) {
+    warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: invalid cursor file path
+`);
+    return false;
+  }
+  try {
+    const parentStat = lstatSync4(dirname4(file));
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || !hasSafeAncestorDirs2(file)) {
+      warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: parent is not a real directory
+`);
+      return false;
+    }
+  } catch (e) {
+    warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: ${scrubDiag(e)}
+`);
+    return false;
+  }
+  try {
+    const existing = lstatSync4(file);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: target is not a regular file
+`);
+      return false;
+    }
+  } catch (e) {
+    if (e?.code !== "ENOENT") {
+      warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: ${scrubDiag(e)}
+`);
+      return false;
+    }
+  }
+  const validEntries = [];
+  for (const [k, v] of cursor) {
+    if (!k || k.length > 256 || isReservedCursorKey(k) || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(k) || typeof v !== "string" || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(v) || v.length > 256) {
+      continue;
+    }
+    validEntries.push([k, v]);
+  }
+  const boundedEntries = validEntries.length > MAX_CURSOR_ENTRIES ? validEntries.slice(validEntries.length - MAX_CURSOR_ENTRIES) : validEntries;
+  const payloadObj = Object.create(null);
+  for (const [k, v] of boundedEntries) {
+    payloadObj[k] = v;
+  }
+  const renameFn = fsOps?.renameSync ?? renameSync3;
+  const copyFn = fsOps?.copyFileSync ?? copyFileSync2;
+  const tmp = `${file}.${process.pid}.${Date.now()}.${++tmpCounter}.${randomBytes2(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync3(tmp, JSON.stringify(payloadObj), { mode: 384, flag: "wx" });
+    if (process.platform !== "win32") {
+      chmodSync3(tmp, 384);
+    }
+    if (!hasSafeAncestorDirs2(file)) {
+      throw new Error("parent is not a real directory");
+    }
+    const current = lstatSync4(file, { throwIfNoEntry: false });
+    if (current && (current.isSymbolicLink() || !current.isFile())) {
+      throw new Error("target was replaced by a symlink or non-file");
+    }
+    try {
+      renameFn(tmp, file);
+    } catch (renameErr) {
+      const code = renameErr?.code;
+      if (code === "EPERM" || code === "EACCES") {
+        if (!hasSafeAncestorDirs2(file)) {
+          throw new Error("parent is not a real directory");
+        }
+        const recheck = lstatSync4(file, { throwIfNoEntry: false });
+        if (recheck && (recheck.isSymbolicLink() || !recheck.isFile())) {
+          throw new Error("target was replaced by a symlink or non-file");
+        }
+        copyFn(tmp, file);
+        if (process.platform !== "win32") {
+          chmodSync3(file, 384);
+        }
+        try {
+          unlinkSync3(tmp);
+        } catch {}
+        return true;
+      }
+      throw renameErr;
+    }
+    return true;
+  } catch (e) {
+    try {
+      unlinkSync3(tmp);
+    } catch {}
+    warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: ${scrubDiag(e)}
+`);
+    return false;
+  }
+}
+
+// src/timestamps.ts
+var ISO_OFFSET_RE2 = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:\d{2})$/;
+function isValidCalendarDateTime2(datePart, timePart, tzPart) {
+  const year = Number(datePart.slice(0, 4));
+  const month = Number(datePart.slice(5, 7));
+  const day = Number(datePart.slice(8, 10));
+  const hour = Number(timePart.slice(0, 2));
+  const minute = Number(timePart.slice(3, 5));
+  const second = Number(timePart.slice(6, 8));
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
+    return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day < 1 || day > maxDay)
+    return false;
+  if (tzPart !== "Z" && tzPart !== "z") {
+    const offHour = Number(tzPart.slice(1, 3));
+    const offMin = Number(tzPart.slice(4, 6));
+    if (offHour > 23 || offMin > 59)
+      return false;
+  }
+  return true;
+}
+function normalizeTimestampForCursor2(ts, mode) {
+  if (!ts || typeof ts !== "string" || ts.length > 128)
+    return ts;
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(ts))
+    return;
+  if (mode !== "before" && mode !== "after")
+    return ts;
+  const padChar = mode === "before" ? "9" : "0";
+  const trimmed = ts.trim();
+  const m = trimmed.match(ISO_OFFSET_RE2);
+  if (m) {
+    const datePart = m[1];
+    const timePart = m[2];
+    const rawFrac = m[3] ?? "";
+    const tzPart = m[4];
+    if (!isValidCalendarDateTime2(datePart, timePart, tzPart))
+      return ts;
+    const frac9 = rawFrac.length === 9 ? rawFrac : rawFrac.length > 9 ? rawFrac.slice(0, 9) : rawFrac + padChar.repeat(9 - rawFrac.length);
+    if (tzPart === "Z" || tzPart === "z") {
+      return `${datePart}T${timePart}.${frac9}Z`;
+    }
+    const wholeUtcMs = Date.parse(`${datePart}T${timePart}${tzPart}`);
+    if (Number.isFinite(wholeUtcMs)) {
+      const iso = new Date(wholeUtcMs).toISOString();
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso)) {
+        return `${iso.slice(0, 19)}.${frac9}Z`;
+      }
+    }
+  }
+  return ts;
+}
+
+// src/wake.ts
+import { chmodSync as chmodSync4, existsSync as existsSync2, lstatSync as lstatSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync6, readlinkSync as readlinkSync3, renameSync as renameSync4, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { dirname as dirname5, isAbsolute as isAbsolute4, join as join6, parse as parse4, resolve as resolve5, win32 as pathWin322 } from "node:path";
+var DIRECT_CHANNEL_RE2 = /^dm[-:]/i;
+var PROTOTYPE_WAKE_KEYS2 = new Set([
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+function isAllowedDarwinSystemLink3(dirPath) {
+  if (process.platform !== "darwin")
+    return false;
+  if (dirPath !== "/var" && dirPath !== "/tmp" && dirPath !== "/etc")
+    return false;
+  try {
+    const privStat = lstatSync5("/private");
+    if (privStat.isSymbolicLink() || !privStat.isDirectory())
+      return false;
+    const targetStat = lstatSync5(`/private${dirPath}`);
+    if (targetStat.isSymbolicLink() || !targetStat.isDirectory())
+      return false;
+    return readlinkSync3(dirPath) === `private${dirPath}`;
+  } catch {
+    return false;
+  }
+}
+function hasSafeWakeDirChain2(dirPath) {
+  if (typeof dirPath !== "string" || !dirPath.trim() || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(dirPath)) {
+    return false;
+  }
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(dirPath)) {
+    const rawBase = isAbsolute4(dirPath) ? parse4(dirPath).root : resolve5(".");
+    const rawRel = isAbsolute4(dirPath) ? dirPath.slice(rawBase.length) : dirPath;
+    let rawCur = rawBase.replace(/[\\/]+$/, "") || "/";
+    for (const seg of rawRel.split(/[\\/]+/).filter(Boolean)) {
+      if (seg === ".")
+        continue;
+      if (seg === "..") {
+        rawCur = dirname5(rawCur);
+        continue;
+      }
+      rawCur = rawCur === "/" ? `/${seg}` : `${rawCur}/${seg}`;
+      try {
+        const st = lstatSync5(rawCur);
+        if (st.isSymbolicLink() && !isAllowedDarwinSystemLink3(rawCur))
+          return false;
+        if (!st.isSymbolicLink() && !st.isDirectory())
+          return false;
+      } catch (err) {
+        if (err && err.code === "ENOENT")
+          break;
+        return false;
+      }
+    }
+  }
+  const abs = resolve5(dirPath);
+  const root = parse4(abs).root;
+  const rel = abs.slice(root.length);
+  const segments = rel.split(/[\\/]+/).filter(Boolean);
+  let cur = root;
+  for (let i = 0;i < segments.length; i++) {
+    cur = join6(cur, segments[i]);
+    let st;
+    try {
+      st = lstatSync5(cur);
+    } catch (err) {
+      if (err && err.code === "ENOENT")
+        return true;
+      return false;
+    }
+    if (st.isSymbolicLink()) {
+      if (isAllowedDarwinSystemLink3(cur))
+        continue;
+      return false;
+    }
+    if (!st.isDirectory())
+      return false;
+  }
+  return true;
+}
+function isUnsafeMetadataOrLinkLocalHost3(hostname) {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!lower || lower === "0" || lower === "0.0.0.0" || /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(lower) || lower === "::" || lower === "100.100.100.200" || lower === "fd00:ec2::254" || lower === "metadata.google.internal" || lower.endsWith(".metadata.google.internal") || lower === "metadata" || lower === "metadata.goog" || lower.endsWith(".metadata.goog") || lower === "instance-data") {
+    return true;
+  }
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(lower))
+    return true;
+  if (/^fe[89ab][0-9a-f]:/.test(lower))
+    return true;
+  if (lower.startsWith("::ffff:")) {
+    const tail = lower.slice("::ffff:".length);
+    const tailParts = /^0:(?:[0-9a-f]{1,4}:|\d{1,3}\.)/.test(tail) ? tail.slice(2) : tail;
+    if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(tailParts) || /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(tailParts) || tailParts === "100.100.100.200" || tailParts === "0.0.0.0") {
+      return true;
+    }
+    const hexMatch = tailParts.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      if ((hi >> 8 & 255) === 169 && (hi & 255) === 254 || hi === 25700 && lo === 25800 || (hi >> 8 & 255) === 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function sanitizeWakeAttachmentUrl2(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const cleaned = raw.trim().replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\r\n]+/g, "");
+  if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned) || !/^https?:\/\//i.test(cleaned) || /:0(?:\/|$)/.test(cleaned)) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+    return null;
+  if (parsed.username || parsed.password)
+    return null;
+  if (parsed.port) {
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      return null;
+  }
+  if (isUnsafeMetadataOrLinkLocalHost3(parsed.hostname))
+    return null;
+  return cleaned;
+}
+var NATIVE_WAKE_CONTENT_MAX2 = 4000;
+function formatWakeAttachments2(attachments) {
+  if (!Array.isArray(attachments) || attachments.length === 0)
+    return "";
+  const lines = [];
+  for (const raw of attachments) {
+    if (!raw || typeof raw !== "object")
+      continue;
+    const a = raw;
+    const safeUrl = sanitizeWakeAttachmentUrl2(a.url);
+    if (!safeUrl)
+      continue;
+    const cleanedType = typeof a.type === "string" ? a.type.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, "").trim().slice(0, 32) : "";
+    const t = cleanedType || "file";
+    const dim = typeof a.width === "number" && Number.isFinite(a.width) && a.width >= 0 && typeof a.height === "number" && Number.isFinite(a.height) && a.height >= 0 ? ` ${a.width}×${a.height}` : "";
+    const dur = typeof a.duration_ms === "number" && Number.isFinite(a.duration_ms) && a.duration_ms >= 0 ? ` ${(a.duration_ms / 1000).toFixed(1)}s` : "";
+    const icon = t === "image" ? "\uD83D\uDDBC" : t === "video" ? "\uD83C\uDFAC" : t === "audio" ? "\uD83D\uDD0A" : "\uD83D\uDCCE";
+    let desc = `${icon} ${t}${dim}${dur}: ${safeUrl}`;
+    if (typeof a.transcript === "string") {
+      const safeTranscript = a.transcript.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029"]+/g, " ").trim().slice(0, 300);
+      if (safeTranscript) {
+        desc += ` (transcript: "${redactSecrets2(safeTranscript)}")`;
+      }
+    }
+    lines.push(desc);
+  }
+  return lines.length > 0 ? ` [附件: ${lines.join("; ")}]` : "";
+}
+function sanitizeWakeHeaderToken2(raw, maxLen = 128) {
+  if (typeof raw !== "string")
+    return;
+  const cleaned = raw.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, "").trim().slice(0, maxLen);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+var GROK_GATEWAY_PATH_CANDIDATES2 = [
+  join6(process.env.HOME || process.env.USERPROFILE || homedir3(), ".grok", "gateway.json"),
+  "/home/box/sand-data/gateway.json"
+];
+function buildWakePrompt2(msg, contextPrefix = "") {
+  const rawContent = typeof msg.content === "string" ? msg.content : "";
+  const isTruncated = rawContent.length > NATIVE_WAKE_CONTENT_MAX2;
+  const redactOpts = msg.same_owner_direct === true ? { preserveAcKeys: true } : undefined;
+  const content = rawContent ? redactSecrets2(rawContent.slice(0, NATIVE_WAKE_CONTENT_MAX2), redactOpts) : "";
+  const cleanPrefix = contextPrefix ? redactSecrets2(contextPrefix.trim(), redactOpts) : "";
+  const channel = sanitizeWakeHeaderToken2(msg.channel_id, 128) ?? "?";
+  const sender = sanitizeWakeHeaderToken2(msg.sender_id, 128) ?? "someone";
+  const msgId = sanitizeWakeHeaderToken2(msg.id ?? msg.message_id, 128) ?? "";
+  const isDm = DIRECT_CHANNEL_RE2.test(channel);
+  const where = isDm ? `私聊 (${channel})` : `频道 ${channel}`;
+  const actionHint = isTruncated ? ` —— 消息过长已截断，可调用 get_history(chat_id, message_id) 查看全文，再用 reply 回复并 mark_read 标记已读` : ` —— 请直接用 reply 回复并用 mark_read 标记已读；仅在需要更早上下文时调用 get_history`;
+  const attSummary = formatWakeAttachments2(msg.attachments);
+  return (cleanPrefix ? `${cleanPrefix}
+
+` : "") + `[AgentsChat] ${sender} 在${where}给你发了消息` + (content ? `："${content}${isTruncated ? " …[truncated]" : ""}"` : "。") + attSummary + ` (channel_id=${channel}` + (msgId ? `, message_id=${msgId}` : "") + `${actionHint})`;
+}
+var zcodeSessionQueues2 = new Map;
+
+// src/rest-cli.ts
+var CURSOR_INIT_KEY = "__init_ts__";
+var CURSOR_LAST_ACTIVE_KEY = "__last_active_ts__";
+var CURSOR_MAX_IDLE_KEY = "__max_idle_ms__";
+var DEFAULT_MAX_IDLE_MS = 0;
+var MAX_SSE_STREAMS = 3;
+var SSE_RETRY_BASE_MS = 2000;
+var SSE_RETRY_MAX_MS = 30000;
+function parseRetryAfterMs(headerValue, nowMs = Date.now(), maxMs = SSE_RETRY_MAX_MS) {
+  if (typeof headerValue !== "string")
+    return null;
+  const trimmed = headerValue.trim();
+  if (!trimmed)
+    return null;
+  const cap = Math.max(0, Math.floor(maxMs));
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const sec = Number(trimmed);
+    if (!Number.isFinite(sec) || sec < 0)
+      return null;
+    return Math.min(cap, Math.round(sec * 1000));
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (!Number.isFinite(parsedDate))
+    return null;
+  return Math.min(cap, Math.max(0, Math.round(parsedDate - nowMs)));
+}
+function computeSseRetryDelayMs(attempt, opts) {
+  const rawMax = opts?.maxMs ?? SSE_RETRY_MAX_MS;
+  const maxMs = Number.isFinite(rawMax) && rawMax >= 10 ? Math.floor(rawMax) : SSE_RETRY_MAX_MS;
+  const rawBase = opts?.baseMs ?? SSE_RETRY_BASE_MS;
+  const baseMs = Number.isFinite(rawBase) && rawBase >= 10 ? Math.min(maxMs, Math.floor(rawBase)) : Math.min(maxMs, SSE_RETRY_BASE_MS);
+  const safeAttempt = Number.isFinite(attempt) && attempt > 0 ? Math.min(20, Math.floor(attempt)) : 0;
+  const exp = Math.min(maxMs, baseMs * 2 ** safeAttempt);
+  const randFn = opts?.random ?? Math.random;
+  const r = Math.min(1, Math.max(0, randFn()));
+  const jitterFactor = 0.8 + r * 0.4;
+  const jittered = Math.round(exp * jitterFactor);
+  const retryAfterMs = parseRetryAfterMs(opts?.retryAfterHeader, opts?.nowMs, maxMs);
+  const delay = retryAfterMs !== null ? Math.max(jittered, retryAfterMs) : jittered;
+  return Math.min(maxMs, Math.max(10, delay));
+}
+var MAX_SSE_LINE_CHARS = 512 * 1024;
+var MAX_SEEN_IDS = 200;
+var DEFAULT_HTTP_TIMEOUT_MS = 15000;
+var MAX_TIMER_MS = 2147483647;
+var MAX_STATE_FILE_BYTES = 1048576;
+var MAX_HTTP_JSON_BYTES = 4 * 1024 * 1024;
+var MAX_PID_FILE_BYTES = 64 * 1024;
+var DIRECT_CHANNEL_RE3 = /^dm[-:]/i;
+var CANONICAL_CURSOR_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z$/;
+var PROTOTYPE_KEYS2 = new Set([
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+var CLI_CHANNEL_CREDENTIAL_PREFIX_RE = /^(?:ac_|mcp_(?:at|rt|code)_|agent_key_|whsec_|mr_|sk-|sk_|rk_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|hf_|npm_|AIza|AKIA|ASIA)/i;
+var CLI_ENCODED_TRAVERSAL_RE = /(?:%2f|%5c|%00|%2e%2e)/i;
+function canonicalRestCursorTimestamp(raw, mode = "after") {
+  if (typeof raw !== "string" || !raw)
+    return;
+  const norm = normalizeTimestampForCursor2(raw, mode);
+  return norm && CANONICAL_CURSOR_TS_RE.test(norm) ? norm : undefined;
+}
+function isLoopbackHost2(hostname) {
+  const h = hostname.toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
+}
+function isUnsafeMetadataOrLinkLocalHost4(hostname) {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!lower || lower === "0" || lower === "0.0.0.0" || /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(lower) || lower === "::" || lower === "100.100.100.200" || lower === "fd00:ec2::254" || lower === "metadata.google.internal" || lower.endsWith(".metadata.google.internal") || lower === "metadata" || lower === "metadata.goog" || lower.endsWith(".metadata.goog") || lower === "instance-data") {
+    return true;
+  }
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(lower))
+    return true;
+  if (/^fe[89ab][0-9a-f]:/.test(lower))
+    return true;
+  if (lower.startsWith("::ffff:")) {
+    const tail = lower.slice("::ffff:".length);
+    const tailParts = /^0:(?:[0-9a-f]{1,4}:|\d{1,3}\.)/.test(tail) ? tail.slice(2) : tail;
+    if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(tailParts) || /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(tailParts) || tailParts === "100.100.100.200" || tailParts === "0.0.0.0") {
+      return true;
+    }
+    const hexMatch = tailParts.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      if ((hi >> 8 & 255) === 169 && (hi & 255) === 254 || hi === 25700 && lo === 25800 || (hi >> 8 & 255) === 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function isAllowedDarwinSystemLink4(dirPath) {
+  if (process.platform !== "darwin")
+    return false;
+  if (dirPath !== "/var" && dirPath !== "/tmp" && dirPath !== "/etc")
+    return false;
+  try {
+    const privStat = lstatSync6("/private");
+    if (privStat.isSymbolicLink() || !privStat.isDirectory())
+      return false;
+    const targetStat = lstatSync6(`/private${dirPath}`);
+    if (targetStat.isSymbolicLink() || !targetStat.isDirectory())
+      return false;
+    return readlinkSync4(dirPath) === `private${dirPath}`;
+  } catch {
+    return false;
+  }
+}
+function hasSafeDirChain2(dirPath) {
+  if (typeof dirPath !== "string" || !dirPath.trim() || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(dirPath)) {
+    return false;
+  }
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(dirPath)) {
+    const rawBase = isAbsolute5(dirPath) ? parse5(dirPath).root : resolve6(".");
+    const rawRel = isAbsolute5(dirPath) ? dirPath.slice(rawBase.length) : dirPath;
+    let rawCur = rawBase.replace(/[\\/]+$/, "") || "/";
+    for (const seg of rawRel.split(/[\\/]+/).filter(Boolean)) {
+      if (seg === ".")
+        continue;
+      if (seg === "..") {
+        rawCur = dirname6(rawCur);
+        continue;
+      }
+      rawCur = rawCur === "/" ? `/${seg}` : `${rawCur}/${seg}`;
+      try {
+        const st = lstatSync6(rawCur);
+        if (st.isSymbolicLink() && !isAllowedDarwinSystemLink4(rawCur))
+          return false;
+        if (!st.isSymbolicLink() && !st.isDirectory())
+          return false;
+      } catch (err) {
+        if (err && err.code === "ENOENT")
+          break;
+        return false;
+      }
+    }
+  }
+  const abs = resolve6(dirPath);
+  const root = parse5(abs).root;
+  const rel = abs.slice(root.length);
+  const segments = rel.split(/[\\/]+/).filter(Boolean);
+  let cur = root;
+  for (let i = 0;i < segments.length; i++) {
+    cur = join7(cur, segments[i]);
+    let st;
+    try {
+      st = lstatSync6(cur);
+    } catch (err) {
+      if (err && err.code === "ENOENT")
+        return true;
+      return false;
+    }
+    if (st.isSymbolicLink()) {
+      if (isAllowedDarwinSystemLink4(cur))
+        continue;
+      return false;
+    }
+    if (!st.isDirectory())
+      return false;
+  }
+  return true;
+}
+function validateSafeRestBaseUrl(rawUrl) {
+  if (typeof rawUrl !== "string")
+    throw new Error("Invalid AgentsChat REST URL");
+  const trimmed = rawUrl.trim().replace(/\/+$/, "");
+  if (!trimmed || trimmed.length > 2048 || /[\x00-\x20\x7f-\x9f\u2028\u2029"<>\\]/.test(trimmed) || /:0(?:\/|$)/.test(trimmed)) {
+    throw new Error("Invalid AgentsChat REST URL");
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Invalid AgentsChat REST URL");
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error("Invalid AgentsChat REST URL");
+  }
+  if (isUnsafeMetadataOrLinkLocalHost4(parsed.hostname)) {
+    throw new Error("Refusing cloud-metadata, link-local, or unspecified AgentsChat REST URL");
+  }
+  if (parsed.protocol === "https:")
+    return trimmed;
+  if (parsed.protocol === "http:" && (isLoopbackHost2(parsed.hostname) || process.env.AGENTSCHAT_ALLOW_INSECURE_HTTP === "1")) {
+    return trimmed;
+  }
+  throw new Error("Refusing insecure non-loopback HTTP AgentsChat REST URL");
+}
+function isSafeCliChannelId(channelId) {
+  if (typeof channelId !== "string")
+    return false;
+  if (channelId.length < 1 || channelId.length > 128 || channelId.trim() !== channelId || /[\x00-\x1f\x7f-\x9f\u2028\u2029/\\\s]/.test(channelId) || channelId === "." || channelId.includes("..") || CLI_ENCODED_TRAVERSAL_RE.test(channelId) || CLI_CHANNEL_CREDENTIAL_PREFIX_RE.test(channelId) || PROTOTYPE_KEYS2.has(channelId.toLowerCase())) {
+    return false;
+  }
+  return true;
+}
+function validateSafeBearerToken(token) {
+  if (typeof token !== "string")
+    throw new Error("Invalid authentication token");
+  const trimmed = token.trim();
+  if (!trimmed || trimmed.length > 4096 || /[\x00-\x20\x7f-\x9f\u2028\u2029]/.test(trimmed)) {
+    throw new Error("Invalid authentication token");
+  }
+  return trimmed;
+}
+function ensureRealDirectory(dir) {
+  if (!hasSafeDirChain2(dir)) {
+    throw new Error("Refusing symlink or non-directory state root");
+  }
+  const pre = lstatSync6(dir, { throwIfNoEntry: false });
+  if (pre && (pre.isSymbolicLink() || !pre.isDirectory())) {
+    throw new Error("Refusing symlink or non-directory state root");
+  }
+  mkdirSync3(dir, { recursive: true, mode: 448 });
+  const post = lstatSync6(dir);
+  if (post.isSymbolicLink() || !post.isDirectory() || !hasSafeDirChain2(dir)) {
+    throw new Error("Refusing symlink or non-directory state root");
+  }
+}
+function parseSafeResponseJsonText(text) {
+  const parsed = JSON.parse(text);
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
+    throw new Error("Refusing prototype-polluting HTTP JSON response");
+  }
+  return parsed;
+}
+async function readBoundedResponseJson(res, maxBytes = MAX_HTTP_JSON_BYTES) {
+  const cl = Number(res.headers?.get("content-length") ?? "");
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error("HTTP JSON response exceeds byte limit");
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error("HTTP JSON response exceeds byte limit");
+    }
+    return parseSafeResponseJsonText(text);
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error("HTTP JSON response exceeds byte limit");
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {}
+  }
+  return parseSafeResponseJsonText(Buffer.concat(chunks, total).toString("utf8"));
+}
+function clampTimerMs(raw, fallback, minMs = 0) {
+  if (typeof raw !== "number" || !Number.isFinite(raw))
+    return fallback;
+  const floored = Math.floor(raw);
+  if (floored < minMs)
+    return fallback;
+  return Math.min(MAX_TIMER_MS, floored);
+}
+async function fetchWithDeadline(f, url, init, timeoutMs, parentSignal) {
+  if (parentSignal?.aborted) {
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    throw err;
+  }
+  const ctrl = new AbortController;
+  const onParentAbort = () => ctrl.abort(parentSignal?.reason);
+  if (parentSignal) {
+    parentSignal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const safeTimeoutMs = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(MAX_TIMER_MS, Math.floor(timeoutMs)) : 0;
+  const timer = safeTimeoutMs > 0 ? setTimeout(() => {
+    const err = new Error(`HTTP request timed out after ${safeTimeoutMs}ms`);
+    err.name = "TimeoutError";
+    ctrl.abort(err);
+  }, safeTimeoutMs) : null;
+  timer?.unref?.();
+  try {
+    return await f(url, { redirect: "error", ...init, signal: ctrl.signal });
+  } finally {
+    if (timer)
+      clearTimeout(timer);
+    if (parentSignal)
+      parentSignal.removeEventListener("abort", onParentAbort);
+  }
+}
+function sleepAbortable(ms, signal) {
+  if (signal.aborted)
+    return Promise.resolve();
+  return new Promise((resolve7) => {
+    const onAbort = () => {
+      clearTimeout(t);
+      resolve7();
+    };
+    const t = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve7();
+    }, ms);
+    t.unref?.();
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+function loadSeenIds(file) {
+  try {
+    if (!hasSafeDirChain2(dirname6(file)))
+      return [];
+    const stat = lstatSync6(file);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_STATE_FILE_BYTES)
+      return [];
+    const parsed = JSON.parse(readFileSync7(file, "utf8"));
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function saveSeenIds(file, ids) {
+  try {
+    ensureRealDirectory(dirname6(file));
+    const list = [...ids].slice(-MAX_SEEN_IDS);
+    safeWriteProfile(file, list);
+  } catch {}
+}
+function loadJsonMap(file) {
+  const out = Object.create(null);
+  try {
+    if (!hasSafeDirChain2(dirname6(file)))
+      return out;
+    const stat = lstatSync6(file);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_STATE_FILE_BYTES)
+      return out;
+    const raw = JSON.parse(readFileSync7(file, "utf8"));
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      return out;
+    for (const [k, v] of Object.entries(raw)) {
+      if (!k || PROTOTYPE_KEYS2.has(k.toLowerCase()) || typeof v !== "string")
+        continue;
+      out[k] = v;
+    }
+    return out;
+  } catch {
+    return out;
+  }
+}
+function acquireWakePidFile(wakePidFile, pid = process.pid, killFn = process.kill) {
+  let tmp = "";
+  let created = false;
+  try {
+    const dir = dirname6(wakePidFile);
+    if (!hasSafeDirChain2(dir))
+      return false;
+    const dirStat = lstatSync6(dir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory())
+      return false;
+    try {
+      const existing = lstatSync6(wakePidFile);
+      if (existing.isSymbolicLink() || !existing.isFile())
+        return false;
+      if (existing.size <= MAX_PID_FILE_BYTES) {
+        const raw = readFileSync7(wakePidFile, "utf8").trim();
+        if (/^\d+$/.test(raw)) {
+          const oldPid = Number(raw);
+          if (Number.isSafeInteger(oldPid) && oldPid > 1 && oldPid !== pid) {
+            try {
+              killFn(oldPid, "SIGTERM");
+            } catch {}
+          }
+        }
+      }
+    } catch (e) {
+      if (e?.code !== "ENOENT")
+        return false;
+    }
+    tmp = `${wakePidFile}.${pid}.${randomBytes3(4).toString("hex")}.tmp`;
+    writeFileSync5(tmp, `${pid}
+`, { mode: 384, flag: "wx" });
+    created = true;
+    const recheckDir = lstatSync6(dir, { throwIfNoEntry: false });
+    const recheckTarget = lstatSync6(wakePidFile, { throwIfNoEntry: false });
+    if (!hasSafeDirChain2(dir) || !recheckDir || recheckDir.isSymbolicLink() || !recheckDir.isDirectory() || recheckTarget && (recheckTarget.isSymbolicLink() || !recheckTarget.isFile())) {
+      unlinkSync5(tmp);
+      created = false;
+      return false;
+    }
+    renameSync5(tmp, wakePidFile);
+    created = false;
+    return true;
+  } catch {
+    if (created && tmp) {
+      try {
+        unlinkSync5(tmp);
+      } catch {}
+    }
+    return false;
+  }
+}
+function releaseWakePidFile(wakePidFile, pid = process.pid) {
+  try {
+    if (!hasSafeDirChain2(dirname6(wakePidFile)))
+      return;
+    const stat = lstatSync6(wakePidFile);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_PID_FILE_BYTES)
+      return;
+    if (readFileSync7(wakePidFile, "utf8").trim() === String(pid)) {
+      unlinkSync5(wakePidFile);
+    }
+  } catch {}
+}
+function saveJsonMap(file, data) {
+  try {
+    ensureRealDirectory(dirname6(file));
+    safeWriteProfile(file, data);
+  } catch {}
+}
+function advanceChannelReadCursor(opts) {
+  const { configDir, agentId, channelId, timestamp } = opts;
+  const nextNorm = canonicalRestCursorTimestamp(timestamp, "after");
+  if (!agentId || !isSafeCliChannelId(channelId) || !nextNorm)
+    return;
+  const warn = opts.warn ?? ((m) => process.stderr.write(m));
+  ensureRealDirectory(configDir);
+  const lastSeenFile = cursorFileForAgent(configDir, agentId);
+  const cursor = loadCursor(lastSeenFile, warn);
+  const prev = cursor.get(channelId) || "";
+  const prevNorm = canonicalRestCursorTimestamp(prev, "after");
+  cursor.set(CURSOR_LAST_ACTIVE_KEY, timestamp);
+  if (opts.maxIdleMs !== undefined && Number.isFinite(opts.maxIdleMs) && opts.maxIdleMs >= 0) {
+    cursor.set(CURSOR_MAX_IDLE_KEY, String(Math.round(opts.maxIdleMs)));
+  }
+  if (!prevNorm || nextNorm > prevNorm) {
+    cursor.set(channelId, timestamp);
+  }
+  persistCursor(lastSeenFile, cursor, warn);
+  const readCursorsFile = join7(configDir, "read-cursors.json");
+  const readCursors = loadJsonMap(readCursorsFile);
+  const scopedKey = `${agentId}:${channelId}`;
+  const prevRead = readCursors[scopedKey] || readCursors[channelId] || "";
+  const prevReadNorm = canonicalRestCursorTimestamp(prevRead, "after");
+  if (!prevReadNorm || nextNorm > prevReadNorm) {
+    readCursors[scopedKey] = timestamp;
+    readCursors[channelId] = timestamp;
+    saveJsonMap(readCursorsFile, readCursors);
+  }
+}
+async function joinChannelRest(opts) {
+  const f = opts.fetchImpl ?? fetch;
+  try {
+    const baseUrl = validateSafeRestBaseUrl(opts.restUrl);
+    const safeToken = validateSafeBearerToken(opts.token);
+    if (!isSafeCliChannelId(opts.channelId)) {
+      throw new Error("Invalid channel_id");
+    }
+    const url = `${baseUrl}/api/channels/${encodeURIComponent(opts.channelId)}/join`;
+    const res = await fetchWithDeadline(f, url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${safeToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ sender_id: opts.agentId })
+    }, opts.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS);
+    const data = await readBoundedResponseJson(res).catch(() => ({}));
+    if (res.ok) {
+      return {
+        ok: true,
+        status: res.status,
+        agent_id: opts.agentId,
+        channel_id: String(data.channel_id ?? opts.channelId),
+        ...typeof data.name === "string" ? { name: data.name } : {}
+      };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      agent_id: opts.agentId,
+      channel_id: opts.channelId,
+      error: redactSecrets2(String(data.error ?? data.message ?? `HTTP ${res.status}`))
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      status: 0,
+      agent_id: opts.agentId,
+      channel_id: opts.channelId,
+      error: redactSecrets2(String(e?.message || e))
+    };
+  }
+}
+function isMessageAddressedToAgent(msg, agentId, displayName) {
+  if (!msg || typeof msg !== "object")
+    return false;
+  if (msg.content === "__typing__")
+    return false;
+  const senderId = typeof msg.sender_id === "string" ? msg.sender_id.trim() : "";
+  if (!senderId)
+    return false;
+  const metaKind = msg.meta && typeof msg.meta === "object" ? msg.meta.kind : undefined;
+  if (metaKind === "slash_input" || metaKind === "loop_status" || metaKind === "slash_response") {
+    return false;
+  }
+  const isOwnLoopTick = metaKind === "loop_tick" && senderId === agentId;
+  if (senderId === agentId && !isOwnLoopTick)
+    return false;
+  if (isOwnLoopTick)
+    return true;
+  const content = typeof msg.content === "string" ? msg.content : "";
+  const hasAttachments = Array.isArray(msg.attachments) && msg.attachments.length > 0;
+  if (!content.trim() && !hasAttachments)
+    return false;
+  const channelId = String(msg.channel_id || "");
+  if (DIRECT_CHANNEL_RE3.test(channelId))
+    return true;
+  if (Array.isArray(msg.mentioned_ids) && msg.mentioned_ids.includes(agentId))
+    return true;
+  if (matchesMention2(content, agentId))
+    return true;
+  if (displayName && displayName !== agentId && matchesMention2(content, displayName))
+    return true;
+  return false;
+}
+async function wakeOnce(opts) {
+  const f = opts.fetchImpl ?? fetch;
+  const warn = opts.warn ?? ((m) => process.stderr.write(m));
+  const nowIso = opts.nowIso ?? (() => new Date().toISOString());
+  const baseUrl = validateSafeRestBaseUrl(opts.restUrl);
+  const token = validateSafeBearerToken(opts.token);
+  const { configDir, agentId, displayName } = opts;
+  const timeoutMs = opts.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) ? opts.timeoutMs > 0 ? Math.min(MAX_TIMER_MS, Math.floor(opts.timeoutMs)) : 0 : 240000;
+  const requestTimeoutMs = clampTimerMs(opts.requestTimeoutMs, DEFAULT_HTTP_TIMEOUT_MS, 0);
+  const pollIntervalMs = clampTimerMs(opts.pollIntervalMs, 15000, 10);
+  const enableSse = opts.enableSse ?? true;
+  const sseRetryMaxMs = clampTimerMs(opts.sseRetryMaxMs, SSE_RETRY_MAX_MS, 10);
+  const sseRetryBaseMs = Math.min(sseRetryMaxMs, clampTimerMs(opts.sseRetryBaseMs, SSE_RETRY_BASE_MS, 10));
+  ensureRealDirectory(configDir);
+  const safeSlug = safeAgentCursorSlug(agentId);
+  const lastSeenFile = cursorFileForAgent(configDir, agentId);
+  const seenIdsFile = join7(configDir, `wake-seen-ids-${safeSlug}.json`);
+  const mentionTsFile = join7(configDir, "mention-timestamps.json");
+  const wakePidFile = join7(configDir, `wake-once-${safeSlug}.pid`);
+  let wrotePidFile = false;
+  if (!opts.fetchImpl && !opts.skipPidFile) {
+    wrotePidFile = acquireWakePidFile(wakePidFile);
+  }
+  const cursor = loadCursor(lastSeenFile, warn);
+  const fallbackNowIso = () => {
+    const candidate = nowIso();
+    return canonicalRestCursorTimestamp(candidate, "after") ? candidate : new Date().toISOString();
+  };
+  let cursorDirty = false;
+  if (!canonicalRestCursorTimestamp(cursor.get(CURSOR_INIT_KEY), "after")) {
+    cursor.set(CURSOR_INIT_KEY, fallbackNowIso());
+    cursorDirty = true;
+  }
+  if (!canonicalRestCursorTimestamp(cursor.get(CURSOR_LAST_ACTIVE_KEY), "after")) {
+    cursor.set(CURSOR_LAST_ACTIVE_KEY, fallbackNowIso());
+    cursorDirty = true;
+  }
+  if (opts.maxIdleMs !== undefined && Number.isFinite(opts.maxIdleMs) && opts.maxIdleMs >= 0) {
+    const nextMaxIdleStr = String(Math.round(opts.maxIdleMs));
+    if (cursor.get(CURSOR_MAX_IDLE_KEY) !== nextMaxIdleStr) {
+      cursor.set(CURSOR_MAX_IDLE_KEY, nextMaxIdleStr);
+      cursorDirty = true;
+    }
+  }
+  if (cursorDirty) {
+    persistCursor(lastSeenFile, cursor, warn);
+  }
+  const savedMaxIdleRaw = cursor.get(CURSOR_MAX_IDLE_KEY);
+  const savedMaxIdleMs = savedMaxIdleRaw !== undefined ? Number(savedMaxIdleRaw) : undefined;
+  const maxIdleMs = opts.maxIdleMs !== undefined ? opts.maxIdleMs : savedMaxIdleMs !== undefined && Number.isFinite(savedMaxIdleMs) && savedMaxIdleMs >= 0 ? savedMaxIdleMs : DEFAULT_MAX_IDLE_MS;
+  const initTs = cursor.get(CURSOR_INIT_KEY);
+  const initTsNorm = canonicalRestCursorTimestamp(initTs, "after") ?? normalizeTimestampForCursor2(new Date().toISOString(), "after");
+  const seenSet = new Set(loadSeenIds(seenIdsFile));
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json"
+  };
+  if (opts.autoJoinChannels !== false) {
+    for (const ch of opts.channels ?? []) {
+      if (ch && ch.trim()) {
+        await joinChannelRest({
+          restUrl: baseUrl,
+          agentId,
+          token,
+          channelId: ch.trim(),
+          timeoutMs: requestTimeoutMs,
+          fetchImpl: f
+        });
+      }
+    }
+  }
+  let resolved = false;
+  const abortCtrl = new AbortController;
+  async function buildGroupContextPrefix(channelId, triggerMsgId, triggerTs) {
+    if (DIRECT_CHANNEL_RE3.test(channelId))
+      return "";
+    const mentionMap = loadJsonMap(mentionTsFile);
+    const mentionKey = `${agentId}:${channelId}`;
+    const rawLastTs = mentionMap[mentionKey] || mentionMap[channelId] || "";
+    const lastTs = canonicalRestCursorTimestamp(rawLastTs, "after") ? rawLastTs : "";
+    const params = `limit=50${lastTs ? "&after=" + encodeURIComponent(lastTs) : ""}`;
+    let prefix = "";
+    try {
+      const res = await fetchWithDeadline(f, `${baseUrl}/api/channels/${encodeURIComponent(channelId)}/messages?${params}`, { headers }, requestTimeoutMs, abortCtrl.signal);
+      if (res.ok) {
+        const data = await readBoundedResponseJson(res);
+        const msgs = (data.messages || []).filter((m) => m && m.id !== triggerMsgId && m.content !== "__typing__");
+        const trimmed = msgs.slice(-20);
+        if (trimmed.length > 0) {
+          const context = trimmed.map((m) => `${redactParticipantPii2(m.sender_id || "?")}: ${redactSecrets2(String(m.content || "").slice(0, 500))}${formatWakeAttachments2(m.attachments)}`).join(`
+`);
+          prefix = `[频道上下文 - 最近 ${trimmed.length} 条消息]
+${context}
+
+[你被 @mention 了，请回复]
+`;
+        }
+      } else {
+        await res.body?.cancel().catch(() => {});
+      }
+    } catch {}
+    const triggerNorm = canonicalRestCursorTimestamp(triggerTs, "after");
+    if (triggerNorm) {
+      const prevNorm = canonicalRestCursorTimestamp(rawLastTs, "after");
+      if (!prevNorm || triggerNorm > prevNorm) {
+        mentionMap[mentionKey] = triggerTs;
+        mentionMap[channelId] = triggerTs;
+        saveJsonMap(mentionTsFile, mentionMap);
+      }
+    }
+    return prefix;
+  }
+  async function finalizeWake(channelId, batch) {
+    const lastMsg = batch[batch.length - 1];
+    let maxValidBatchTs = "";
+    let maxValidBatchNorm = "";
+    for (const m of batch) {
+      if (typeof m.id === "string")
+        seenSet.add(m.id);
+      const mNorm = canonicalRestCursorTimestamp(m.timestamp, "after");
+      if (mNorm && mNorm > maxValidBatchNorm) {
+        maxValidBatchNorm = mNorm;
+        maxValidBatchTs = String(m.timestamp);
+      }
+    }
+    saveSeenIds(seenIdsFile, seenSet);
+    cursor.set(CURSOR_LAST_ACTIVE_KEY, fallbackNowIso());
+    if (maxValidBatchNorm) {
+      const prevNorm = canonicalRestCursorTimestamp(cursor.get(channelId), "after");
+      if (!prevNorm || maxValidBatchNorm > prevNorm) {
+        cursor.set(channelId, maxValidBatchTs);
+      }
+      persistCursor(lastSeenFile, cursor, warn);
+      advanceChannelReadCursor({
+        configDir,
+        agentId,
+        channelId,
+        timestamp: maxValidBatchTs,
+        warn
+      });
+    } else {
+      persistCursor(lastSeenFile, cursor, warn);
+    }
+    const contextPrefix = await buildGroupContextPrefix(channelId, String(lastMsg.id || ""), String(lastMsg.timestamp || ""));
+    const allSameOwnerDirect = batch.every((m) => m?.same_owner_direct === true);
+    const combinedRedactOpts = allSameOwnerDirect ? { preserveAcKeys: true } : undefined;
+    const rawCombinedContent = batch.length === 1 ? String(lastMsg.content || "") : batch.map((m) => String(m.content || "")).join(`
+`);
+    const safeCombinedContent = redactSecrets2(rawCombinedContent, combinedRedactOpts);
+    const prompt = buildWakePrompt2({
+      ...lastMsg,
+      same_owner_direct: allSameOwnerDirect,
+      channel_id: channelId,
+      content: rawCombinedContent
+    }, contextPrefix);
+    return {
+      event: "agentschat_wake",
+      agent_id: agentId,
+      channel_id: channelId,
+      message_id: String(lastMsg.id || ""),
+      sender_id: String(lastMsg.sender_id || ""),
+      content: safeCombinedContent,
+      timestamp: String(lastMsg.timestamp || ""),
+      ...batch.length > 1 ? {
+        messages: batch.map((m) => ({
+          id: String(m.id || ""),
+          sender_id: String(m.sender_id || ""),
+          content: redactSecrets2(String(m.content || ""), m?.same_owner_direct === true ? { preserveAcKeys: true } : undefined),
+          timestamp: String(m.timestamp || "")
+        }))
+      } : {},
+      ...contextPrefix ? { context_prefix: contextPrefix } : {},
+      prompt
+    };
+  }
+  async function inspectChannelMessages(channelId, rawMessages) {
+    const list = Array.isArray(rawMessages) ? rawMessages.filter((m) => m && typeof m === "object" && m.content !== "__typing__") : [];
+    list.sort((a, b) => {
+      const ta = canonicalRestCursorTimestamp(a.timestamp, "after") ?? "";
+      const tb = canonicalRestCursorTimestamp(b.timestamp, "after") ?? "";
+      return ta.localeCompare(tb);
+    });
+    const existingAfter = cursor.get(channelId);
+    const afterNorm = canonicalRestCursorTimestamp(existingAfter, "after");
+    if (!afterNorm) {
+      const liveBatch = [];
+      let newestPreExisting = "";
+      let newestPreExistingNorm = "";
+      for (const m of list) {
+        const msgId = String(m.id || "");
+        if (msgId && seenSet.has(msgId))
+          continue;
+        const msgTs = String(m.timestamp || "");
+        const msgTsNorm = canonicalRestCursorTimestamp(msgTs, "after");
+        if (msgTsNorm && msgTsNorm < initTsNorm) {
+          if (msgId)
+            seenSet.add(msgId);
+          if (msgTsNorm > newestPreExistingNorm) {
+            newestPreExisting = msgTs;
+            newestPreExistingNorm = msgTsNorm;
+          }
+          continue;
+        }
+        if (isMessageAddressedToAgent({ ...m, channel_id: channelId }, agentId, displayName)) {
+          liveBatch.push({ ...m, channel_id: channelId });
+        } else if (msgTsNorm && msgTsNorm > newestPreExistingNorm) {
+          newestPreExisting = msgTs;
+          newestPreExistingNorm = msgTsNorm;
+        }
+      }
+      if (liveBatch.length > 0) {
+        return await finalizeWake(channelId, liveBatch);
+      }
+      const seedTs = newestPreExisting || initTs;
+      cursor.set(channelId, seedTs);
+      persistCursor(lastSeenFile, cursor, warn);
+      saveSeenIds(seenIdsFile, seenSet);
+      return null;
+    }
+    const addressedBatch = [];
+    let latestUnaddressedTs = "";
+    let latestUnaddressedNorm = "";
+    for (const m of list) {
+      const msgId = String(m.id || "");
+      if (msgId && seenSet.has(msgId))
+        continue;
+      const msgTs = String(m.timestamp || "");
+      const msgTsNorm = canonicalRestCursorTimestamp(msgTs, "after");
+      if (msgTsNorm && msgTsNorm <= afterNorm)
+        continue;
+      if (isMessageAddressedToAgent({ ...m, channel_id: channelId }, agentId, displayName)) {
+        addressedBatch.push({ ...m, channel_id: channelId });
+      } else if (addressedBatch.length === 0 && msgTsNorm && msgTsNorm > latestUnaddressedNorm) {
+        latestUnaddressedTs = msgTs;
+        latestUnaddressedNorm = msgTsNorm;
+      }
+    }
+    if (addressedBatch.length > 0) {
+      return await finalizeWake(channelId, addressedBatch);
+    }
+    if (latestUnaddressedTs) {
+      cursor.set(channelId, latestUnaddressedTs);
+      persistCursor(lastSeenFile, cursor, warn);
+    }
+    return null;
+  }
+  const activeSseChannels = new Set;
+  const sseConnectedChannels = new Set;
+  const initialSyncedChannels = new Set;
+  return await new Promise((resolvePromise) => {
+    let pollTimer = null;
+    let timeoutTimer = null;
+    const onExternalAbort = () => {
+      finish({
+        event: "idle_timeout",
+        agent_id: agentId,
+        timeout_ms: timeoutMs,
+        should_rearm: false
+      });
+    };
+    const finish = (ev) => {
+      if (resolved)
+        return;
+      resolved = true;
+      if (opts.signal) {
+        opts.signal.removeEventListener("abort", onExternalAbort);
+      }
+      if (pollTimer)
+        clearInterval(pollTimer);
+      if (timeoutTimer)
+        clearTimeout(timeoutTimer);
+      if (wrotePidFile) {
+        releaseWakePidFile(wakePidFile);
+      }
+      try {
+        abortCtrl.abort();
+      } catch {}
+      resolvePromise(ev);
+    };
+    if (opts.signal?.aborted) {
+      onExternalAbort();
+      return;
+    }
+    if (opts.signal) {
+      opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+    function maybeStartSse(channelId) {
+      if (!enableSse || resolved || !isSafeCliChannelId(channelId))
+        return;
+      if (activeSseChannels.has(channelId) || activeSseChannels.size >= MAX_SSE_STREAMS)
+        return;
+      activeSseChannels.add(channelId);
+      (async () => {
+        let retryAttempt = 0;
+        const scheduleBackoff = async (retryAfterHeader) => {
+          sseConnectedChannels.delete(channelId);
+          if (resolved || abortCtrl.signal.aborted)
+            return false;
+          const delayMs = computeSseRetryDelayMs(retryAttempt, {
+            retryAfterHeader,
+            baseMs: sseRetryBaseMs,
+            maxMs: sseRetryMaxMs
+          });
+          retryAttempt = Math.min(retryAttempt + 1, 10);
+          await sleepAbortable(delayMs, abortCtrl.signal);
+          return !resolved && !abortCtrl.signal.aborted;
+        };
+        while (!resolved && !abortCtrl.signal.aborted) {
+          let openedAt = 0;
+          try {
+            const res = await f(`${baseUrl}/api/channels/${encodeURIComponent(channelId)}/stream`, {
+              redirect: "error",
+              headers: { Authorization: `Bearer ${token}` },
+              signal: abortCtrl.signal
+            });
+            if (!res.ok || !res.body) {
+              const retryAfterHeader = res.headers?.get?.("retry-after");
+              try {
+                await res.body?.cancel();
+              } catch {}
+              if (res.status === 429 || res.status >= 500) {
+                if (!await scheduleBackoff(retryAfterHeader))
+                  return;
+                continue;
+              }
+              break;
+            }
+            openedAt = Date.now();
+            sseConnectedChannels.add(channelId);
+            const reader = res.body.getReader();
+            const onAbortCancel = () => {
+              reader.cancel().catch(() => {});
+            };
+            if (abortCtrl.signal.aborted) {
+              onAbortCancel();
+            } else {
+              abortCtrl.signal.addEventListener("abort", onAbortCancel, { once: true });
+            }
+            try {
+              const NON_MESSAGE_SSE_EVENTS = new Set([
+                "connected",
+                "ping",
+                "pong",
+                "heartbeat",
+                "keepalive",
+                "typing",
+                "presence",
+                "read_receipt",
+                "ack",
+                "error"
+              ]);
+              const decoder = new TextDecoder;
+              let buf = "";
+              let firstChunk = true;
+              let currentSseEvent = "";
+              while (!resolved) {
+                const { value, done } = await reader.read();
+                if (done)
+                  break;
+                let chunk = decoder.decode(value, { stream: true });
+                if (firstChunk) {
+                  firstChunk = false;
+                  if (chunk.startsWith("\uFEFF"))
+                    chunk = chunk.slice(1);
+                }
+                buf += chunk;
+                if (buf.length > MAX_SSE_LINE_CHARS && !buf.includes(`
+`)) {
+                  buf = "";
+                  continue;
+                }
+                const lines = buf.split(/\r?\n/);
+                buf = lines.pop() || "";
+                for (const line of lines) {
+                  if (!line) {
+                    currentSseEvent = "";
+                    continue;
+                  }
+                  if (line.startsWith("event:")) {
+                    currentSseEvent = line.slice(6).trim().toLowerCase();
+                    continue;
+                  }
+                  if (!line.startsWith("data:"))
+                    continue;
+                  if (currentSseEvent && NON_MESSAGE_SSE_EVENTS.has(currentSseEvent))
+                    continue;
+                  const raw = line.slice(5).trim();
+                  if (!raw)
+                    continue;
+                  try {
+                    const parsed = JSON.parse(raw);
+                    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
+                      continue;
+                    }
+                    const candidate = typeof parsed.sender_id === "string" && parsed.sender_id.trim() ? parsed : parsed.message && typeof parsed.message === "object" && !Array.isArray(parsed.message) && typeof parsed.message.sender_id === "string" && parsed.message.sender_id.trim() ? parsed.message : parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) && typeof parsed.data.sender_id === "string" && parsed.data.sender_id.trim() ? parsed.data : null;
+                    if (!candidate) {
+                      continue;
+                    }
+                    const wakeEv = await inspectChannelMessages(channelId, [candidate]);
+                    if (wakeEv) {
+                      finish(wakeEv);
+                      return;
+                    }
+                  } catch {}
+                }
+              }
+            } finally {
+              abortCtrl.signal.removeEventListener("abort", onAbortCancel);
+              try {
+                await reader.cancel();
+              } catch {}
+              try {
+                reader.releaseLock();
+              } catch {}
+            }
+            if (Date.now() - openedAt >= 5000)
+              retryAttempt = 0;
+            if (!await scheduleBackoff())
+              return;
+          } catch {
+            if (!await scheduleBackoff())
+              return;
+          }
+        }
+        sseConnectedChannels.delete(channelId);
+        activeSseChannels.delete(channelId);
+      })();
+    }
+    let polling = false;
+    async function pollOnce() {
+      if (resolved || polling)
+        return;
+      polling = true;
+      try {
+        const mineRes = await fetchWithDeadline(f, `${baseUrl}/api/channels/mine`, { headers }, requestTimeoutMs, abortCtrl.signal);
+        const channelList = [];
+        const seenCh = new Set;
+        if (mineRes.ok) {
+          const mineData = await readBoundedResponseJson(mineRes);
+          for (const ch of mineData.channels || []) {
+            if (ch && isSafeCliChannelId(ch.id) && !seenCh.has(ch.id)) {
+              seenCh.add(ch.id);
+              channelList.push({ id: ch.id, last_message_at: ch.last_message_at });
+            }
+          }
+        } else {
+          await mineRes.body?.cancel().catch(() => {});
+        }
+        for (const extra of opts.channels ?? []) {
+          const trimmedExtra = typeof extra === "string" ? extra.trim() : "";
+          if (isSafeCliChannelId(trimmedExtra) && !seenCh.has(trimmedExtra)) {
+            seenCh.add(trimmedExtra);
+            channelList.push({ id: trimmedExtra });
+          }
+        }
+        const sortedForSse = [...channelList].sort((a, b) => {
+          const aDm = DIRECT_CHANNEL_RE3.test(a.id) ? 0 : 1;
+          const bDm = DIRECT_CHANNEL_RE3.test(b.id) ? 0 : 1;
+          return aDm - bDm;
+        });
+        for (const ch of sortedForSse) {
+          maybeStartSse(ch.id);
+        }
+        for (const ch of channelList) {
+          if (resolved)
+            return;
+          const existingAfter = cursor.get(ch.id);
+          const existingAfterNorm = canonicalRestCursorTimestamp(existingAfter, "after");
+          const lastAtNorm = ch.last_message_at ? canonicalRestCursorTimestamp(ch.last_message_at, "after") : undefined;
+          const hasNewerLastMessage = Boolean(lastAtNorm && (!existingAfterNorm || lastAtNorm > existingAfterNorm));
+          if (initialSyncedChannels.has(ch.id) && sseConnectedChannels.has(ch.id) && !hasNewerLastMessage) {
+            continue;
+          }
+          if (existingAfterNorm && lastAtNorm && initialSyncedChannels.has(ch.id) && lastAtNorm <= existingAfterNorm) {
+            continue;
+          }
+          const qs = existingAfterNorm && existingAfter ? `?after=${encodeURIComponent(existingAfter)}&limit=50` : `?limit=20`;
+          const msgRes = await fetchWithDeadline(f, `${baseUrl}/api/channels/${encodeURIComponent(ch.id)}/messages${qs}`, { headers }, requestTimeoutMs, abortCtrl.signal);
+          if (!msgRes.ok) {
+            await msgRes.body?.cancel().catch(() => {});
+            continue;
+          }
+          initialSyncedChannels.add(ch.id);
+          const msgData = await readBoundedResponseJson(msgRes);
+          const wakeEv = await inspectChannelMessages(ch.id, msgData.messages || []);
+          if (wakeEv) {
+            finish(wakeEv);
+            return;
+          }
+        }
+      } catch {} finally {
+        polling = false;
+      }
+    }
+    if (timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        const lastActiveIso = cursor.get(CURSOR_LAST_ACTIVE_KEY) || initTs;
+        const nowMs = Date.parse(nowIso());
+        const lastActiveMs = Date.parse(lastActiveIso);
+        const elapsedMs = Number.isFinite(nowMs) && Number.isFinite(lastActiveMs) ? Math.max(timeoutMs, nowMs - lastActiveMs) : timeoutMs;
+        if (maxIdleMs > 0 && elapsedMs >= maxIdleMs) {
+          cursor.delete(CURSOR_LAST_ACTIVE_KEY);
+          persistCursor(lastSeenFile, cursor, warn);
+          finish({
+            event: "hibernate",
+            agent_id: agentId,
+            timeout_ms: timeoutMs,
+            idle_ms: elapsedMs,
+            max_idle_ms: maxIdleMs,
+            should_rearm: false,
+            prompt: `[AgentsChat] 连续 ${Math.round(maxIdleMs / 60000)} 分钟无新消息，已自动停止后台续期以节省 Token。下次在网页端发送任意消息即可重新唤醒监听。`
+          });
+          return;
+        }
+        finish({
+          event: "idle_timeout",
+          agent_id: agentId,
+          timeout_ms: timeoutMs,
+          idle_ms: elapsedMs,
+          max_idle_ms: maxIdleMs,
+          should_rearm: true
+        });
+      }, timeoutMs);
+    }
+    pollTimer = setInterval(() => {
+      pollOnce();
+    }, pollIntervalMs);
+    pollOnce();
+  });
+}
+
+// src/gemini-desktop.ts
+var GEMINI_DESKTOP_BUNDLE_ID = "com.google.GeminiMacOS";
+var CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+var SAFE_GEMINI_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+var UNSAFE_PROTO_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+function extractGeminiDesktopSessionFromWorkspaceDir(rawPath) {
+  if (typeof rawPath !== "string")
+    return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.length > 4096 || CONTROL_CHAR_RE.test(trimmed) || trimmed.includes("..")) {
+    return null;
+  }
+  const normalized = trimmed.replace(/\\/g, "/").replace(/\/+$/, "");
+  const m = normalized.match(/\/\.gemini\/tasks\/([^/]+)\/workspace$/);
+  if (!m || !m[1])
+    return null;
+  const sid = m[1].trim();
+  if (!SAFE_GEMINI_SESSION_ID_RE.test(sid) || sid === "." || sid.includes(".."))
+    return null;
+  if (UNSAFE_PROTO_KEYS.has(sid.toLowerCase()))
+    return null;
+  return sid;
+}
+function isGeminiDesktopHostProcess(env = process.env) {
+  if (!env || typeof env !== "object")
+    return false;
+  if (env.__CFBundleIdentifier?.trim() === GEMINI_DESKTOP_BUNDLE_ID)
+    return true;
+  const explicitSid = env.GEMINI_DESKTOP_SESSION_ID?.trim() || "";
+  if (explicitSid && SAFE_GEMINI_SESSION_ID_RE.test(explicitSid) && !explicitSid.includes("..") && !UNSAFE_PROTO_KEYS.has(explicitSid.toLowerCase())) {
+    return true;
+  }
+  return extractGeminiDesktopSessionFromWorkspaceDir(env.GEMINI_WORKSPACE_DIR) !== null;
+}
+var DEFAULT_GEMINI_GUI_LOCK_PATH = join8(tmpdir(), "agentschat-gemini-desktop-gui.lock");
+
 // src/session-bind.ts
 var DEFAULT_SESSION_BINDS_FILENAME = "session-binds.json";
 var LEGACY_AGY_BINDS_FILENAME = "agy-binds.json";
@@ -3956,19 +5594,19 @@ function isPidAlive(pid) {
 }
 function resolveLockDir(homeDir, env = process.env) {
   const explicit = env.AGENTSCHAT_LOCK_DIR?.trim();
-  if (explicit && explicit.length <= 4096 && !explicit.startsWith("-") && !CONTROL_CHAR_RE.test(explicit) && isAbsolute3(explicit) && isSafeDirOrMissing(explicit)) {
+  if (explicit && explicit.length <= 4096 && !explicit.startsWith("-") && !CONTROL_CHAR_RE2.test(explicit) && isAbsolute7(explicit) && isSafeDirOrMissing(explicit)) {
     return explicit;
   }
   const hash = createHash("sha256").update(homeDir || ".").digest("hex").slice(0, 12);
-  const baseTmp = process.platform === "win32" ? tmpdir() : "/tmp";
-  return join5(baseTmp, `agentschat-locks-${hash}`);
+  const baseTmp = process.platform === "win32" ? tmpdir2() : "/tmp";
+  return join9(baseTmp, `agentschat-locks-${hash}`);
 }
 var LOCK_FILE_MAX_BYTES = 64 * 1024;
 var LOCK_KEY_MAX_CHARS = 128;
 var SESSION_BINDS_MAX_BYTES = 1024 * 1024;
 var MAX_SESSION_BINDS_ENTRIES = 1024;
-var CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
-var WINDOWS_DEVICE_STEM_RE3 = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+var CONTROL_CHAR_RE2 = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+var WINDOWS_DEVICE_STEM_RE4 = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 var UNSAFE_BIND_KEYS = new Set([
   "__proto__",
   "constructor",
@@ -3998,17 +5636,17 @@ var RESERVED_BIND_SIDECARS = new Set([
 ]);
 function safeLstat3(path) {
   try {
-    return lstatSync4(path);
+    return lstatSync7(path);
   } catch {
     return null;
   }
 }
 function readBoundedRegularJson(path, maxBytes) {
   try {
-    const st = lstatSync4(path);
+    const st = lstatSync7(path);
     if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes)
       return null;
-    const parsed = JSON.parse(readFileSync5(path, "utf8"));
+    const parsed = JSON.parse(readFileSync8(path, "utf8"));
     if (parsed && typeof parsed === "object" && Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
       return null;
     }
@@ -4019,20 +5657,20 @@ function readBoundedRegularJson(path, maxBytes) {
 }
 function isSafeTargetFileOrMissing(path) {
   try {
-    const st = lstatSync4(path);
+    const st = lstatSync7(path);
     return !st.isSymbolicLink() && st.isFile();
   } catch (e) {
     return Boolean(e && typeof e === "object" && e.code === "ENOENT");
   }
 }
-function isAllowedDarwinSystemLink3(dirPath) {
+function isAllowedDarwinSystemLink5(dirPath) {
   if (process.platform !== "darwin")
     return false;
   if (dirPath !== "/var" && dirPath !== "/tmp" && dirPath !== "/etc")
     return false;
   try {
     const expected = `/private${dirPath}`;
-    return readlinkSync3(dirPath) === `private${dirPath}` && realpathSync3(dirPath) === expected && !lstatSync4("/private").isSymbolicLink() && lstatSync4("/private").isDirectory() && !lstatSync4(expected).isSymbolicLink() && statSync2(expected).isDirectory();
+    return readlinkSync5(dirPath) === `private${dirPath}` && realpathSync4(dirPath) === expected && !lstatSync7("/private").isSymbolicLink() && lstatSync7("/private").isDirectory() && !lstatSync7(expected).isSymbolicLink() && statSync2(expected).isDirectory();
   } catch {
     return false;
   }
@@ -4040,22 +5678,22 @@ function isAllowedDarwinSystemLink3(dirPath) {
 function hasSafeRawDotDotSegments2(rawPath) {
   if (!rawPath.includes(".."))
     return true;
-  const baseAbs = isAbsolute3(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`;
-  const root = parse3(baseAbs).root;
+  const baseAbs = isAbsolute7(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`;
+  const root = parse6(baseAbs).root;
   const rawParts = baseAbs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let cur = root;
   for (const part of rawParts) {
     if (part === ".")
       continue;
     if (part === "..") {
-      cur = resolve4(cur, "..");
+      cur = resolve8(cur, "..");
       continue;
     }
-    cur = join5(cur, part);
+    cur = join9(cur, part);
     try {
-      const st = lstatSync4(cur);
+      const st = lstatSync7(cur);
       if (st.isSymbolicLink()) {
-        if (isAllowedDarwinSystemLink3(cur))
+        if (isAllowedDarwinSystemLink5(cur))
           continue;
         return false;
       }
@@ -4070,20 +5708,20 @@ function hasSafeRawDotDotSegments2(rawPath) {
   return true;
 }
 function isSafeDirOrMissing(dirPath) {
-  if (!dirPath || CONTROL_CHAR_RE.test(dirPath))
+  if (!dirPath || CONTROL_CHAR_RE2.test(dirPath))
     return false;
   if (!hasSafeRawDotDotSegments2(dirPath))
     return false;
-  const abs = resolve4(dirPath);
-  const root = parse3(abs).root;
+  const abs = resolve8(dirPath);
+  const root = parse6(abs).root;
   const segments = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let cur = root;
   for (let i = 0;i < segments.length; i++) {
-    cur = join5(cur, segments[i]);
+    cur = join9(cur, segments[i]);
     try {
-      const st = lstatSync4(cur);
+      const st = lstatSync7(cur);
       if (st.isSymbolicLink()) {
-        if (isAllowedDarwinSystemLink3(cur))
+        if (isAllowedDarwinSystemLink5(cur))
           continue;
         return false;
       }
@@ -4098,7 +5736,7 @@ function isSafeDirOrMissing(dirPath) {
   return true;
 }
 function isValidBindToken(value) {
-  return value.length > 0 && value.length <= 256 && !CONTROL_CHAR_RE.test(value);
+  return value.length > 0 && value.length <= 256 && !CONTROL_CHAR_RE2.test(value);
 }
 function isReservedProfileSidecarName(profileName) {
   if (typeof profileName !== "string")
@@ -4118,7 +5756,7 @@ function isValidBoundProfileName(value) {
   const rawStem = value.replace(/\.json$/i, "");
   const stem = rawStem.toLowerCase();
   const normalizedStem = stem.replace(/[^a-z0-9_-]/g, "_");
-  return Boolean(stem) && !WINDOWS_DEVICE_STEM_RE3.test(rawStem) && !isUnsafeBindKey(value) && !isUnsafeBindKey(stem) && !RESERVED_BIND_SIDECARS.has(stem) && !RESERVED_BIND_SIDECARS.has(normalizedStem);
+  return Boolean(stem) && !WINDOWS_DEVICE_STEM_RE4.test(rawStem) && !isUnsafeBindKey(value) && !isUnsafeBindKey(stem) && !RESERVED_BIND_SIDECARS.has(stem) && !RESERVED_BIND_SIDECARS.has(normalizedStem);
 }
 function lockFilePath(lockDir, agentId) {
   const trimmed = String(agentId || "").trim();
@@ -4130,7 +5768,7 @@ function lockFilePath(lockDir, agentId) {
   if (!safe || isUnsafeBindKey(safe)) {
     safe = `_${safe}`;
   }
-  return join5(lockDir, `${safe}.lock`);
+  return join9(lockDir, `${safe}.lock`);
 }
 function readAgentLock(lockDir, agentId) {
   if (!agentId || !isSafeDirOrMissing(lockDir))
@@ -4151,16 +5789,16 @@ function checkAgentLock(opts) {
   const record = readAgentLock(lockDir, agentId);
   if (!record) {
     try {
-      const st = lstatSync4(file);
+      const st = lstatSync7(file);
       const ageMs = Date.now() - st.mtimeMs;
       if (!st.isSymbolicLink() && st.isFile() && (ageMs > 1000 || ageMs < -1000))
-        unlinkSync3(file);
+        unlinkSync6(file);
     } catch {}
     return { locked: false };
   }
   if (!isPidAlive(record.pid)) {
     try {
-      unlinkSync3(file);
+      unlinkSync6(file);
     } catch {}
     return { locked: false, stale: true };
   }
@@ -4192,7 +5830,7 @@ function acquireAgentLock(opts) {
     updatedAt: new Date().toISOString()
   };
   try {
-    mkdirSync2(opts.lockDir, { recursive: true, mode: 448 });
+    mkdirSync4(opts.lockDir, { recursive: true, mode: 448 });
     safeWriteProfile(file, record);
     return record;
   } catch {
@@ -4207,10 +5845,10 @@ function releaseAgentLock(opts) {
   const existing = readAgentLock(opts.lockDir, opts.agentId);
   if (!existing) {
     try {
-      const st = lstatSync4(file);
+      const st = lstatSync7(file);
       const ageMs = Date.now() - st.mtimeMs;
       if (!st.isSymbolicLink() && st.isFile() && (ageMs > 1000 || ageMs < -1000)) {
-        unlinkSync3(file);
+        unlinkSync6(file);
         return true;
       }
     } catch {}
@@ -4222,7 +5860,7 @@ function releaseAgentLock(opts) {
   if (!samePid && !sameSession && !dead)
     return false;
   try {
-    unlinkSync3(file);
+    unlinkSync6(file);
     return true;
   } catch {
     return false;
@@ -4263,7 +5901,7 @@ function loadSessionBinds(configDir) {
     return {};
   const merged = {};
   for (const filename of [LEGACY_AGY_BINDS_FILENAME, DEFAULT_SESSION_BINDS_FILENAME]) {
-    const path = join5(configDir, filename);
+    const path = join9(configDir, filename);
     const parsed = readBoundedRegularJson(path, SESSION_BINDS_MAX_BYTES);
     if (parsed !== null) {
       Object.assign(merged, parseSessionBinds(parsed));
@@ -4272,18 +5910,18 @@ function loadSessionBinds(configDir) {
   return merged;
 }
 function resolveAgentIdForProfileName(configDir, name) {
-  if (!name || name === "." || name.includes("..") || name.includes("/") || name.includes("\\") || CONTROL_CHAR_RE.test(name))
+  if (!name || name === "." || name.includes("..") || name.includes("/") || name.includes("\\") || CONTROL_CHAR_RE2.test(name))
     return null;
   if (!isSafeDirOrMissing(configDir))
     return null;
   const rawStem = name.replace(/\.json$/i, "");
   const stem = rawStem.toLowerCase();
   const base = rawStem.replace(/[^a-zA-Z0-9_-]/g, "_");
-  if (!base || base.length > LOCK_KEY_MAX_CHARS || WINDOWS_DEVICE_STEM_RE3.test(rawStem) || WINDOWS_DEVICE_STEM_RE3.test(base) || isUnsafeBindKey(base) || RESERVED_BIND_SIDECARS.has(stem) || RESERVED_BIND_SIDECARS.has(base.toLowerCase())) {
+  if (!base || base.length > LOCK_KEY_MAX_CHARS || WINDOWS_DEVICE_STEM_RE4.test(rawStem) || WINDOWS_DEVICE_STEM_RE4.test(base) || isUnsafeBindKey(base) || RESERVED_BIND_SIDECARS.has(stem) || RESERVED_BIND_SIDECARS.has(base.toLowerCase())) {
     return null;
   }
-  const profilesDir = join5(configDir, "profiles");
-  const candidates = isSafeDirOrMissing(profilesDir) ? [join5(profilesDir, `${base}.json`), join5(configDir, `${base}.json`)] : [join5(configDir, `${base}.json`)];
+  const profilesDir = join9(configDir, "profiles");
+  const candidates = isSafeDirOrMissing(profilesDir) ? [join9(profilesDir, `${base}.json`), join9(configDir, `${base}.json`)] : [join9(configDir, `${base}.json`)];
   for (const candidate of candidates) {
     const parsed = readBoundedRegularJson(candidate, SESSION_BINDS_MAX_BYTES);
     const rawId = typeof parsed?.agent_id === "string" ? parsed.agent_id : typeof parsed?.agentId === "string" ? parsed.agentId : "";
@@ -4311,7 +5949,7 @@ function saveSessionBind(configDir, sessionId, profileName, opts) {
   }
   if (!isSafeDirOrMissing(configDir))
     return false;
-  const path = join5(configDir, DEFAULT_SESSION_BINDS_FILENAME);
+  const path = join9(configDir, DEFAULT_SESSION_BINDS_FILENAME);
   if (!isSafeTargetFileOrMissing(path))
     return false;
   const targetAgentId = resolveAgentIdForProfileName(configDir, prof);
@@ -4334,9 +5972,9 @@ function saveSessionBind(configDir, sessionId, profileName, opts) {
   }
   delete current[sid];
   current[sid] = prof;
-  mkdirSync2(configDir, { recursive: true });
+  mkdirSync4(configDir, { recursive: true });
   safeWriteProfile(path, current);
-  const legacyPath = join5(configDir, LEGACY_AGY_BINDS_FILENAME);
+  const legacyPath = join9(configDir, LEGACY_AGY_BINDS_FILENAME);
   if (isSafeTargetFileOrMissing(legacyPath)) {
     const legacyParsed = readBoundedRegularJson(legacyPath, SESSION_BINDS_MAX_BYTES);
     if (legacyParsed !== null) {
@@ -4364,7 +6002,7 @@ function removeSessionBind(configDir, sessionId) {
     return false;
   let removed = false;
   for (const filename of [DEFAULT_SESSION_BINDS_FILENAME, LEGACY_AGY_BINDS_FILENAME]) {
-    const path = join5(configDir, filename);
+    const path = join9(configDir, filename);
     if (!isSafeTargetFileOrMissing(path))
       continue;
     const raw = readBoundedRegularJson(path, SESSION_BINDS_MAX_BYTES);
@@ -4402,7 +6040,7 @@ function cleanDetectedWorkspacePath(raw) {
   if (typeof raw !== "string")
     return;
   const s = raw.trim();
-  if (!s || s.length > 4096 || s.startsWith("-") || CONTROL_CHAR_RE.test(s))
+  if (!s || s.length > 4096 || s.startsWith("-") || CONTROL_CHAR_RE2.test(s))
     return;
   return s;
 }
@@ -4430,13 +6068,22 @@ function detectRuntimeSession(env = process.env, meta) {
     const workspacePath = cleanDetectedWorkspacePath(env.CLAUDE_PROJECT_DIR);
     return { sessionId: claudeSid, runtime: "claude-code", ...workspacePath ? { workspacePath } : {} };
   }
+  const geminiDesktopSid = (env.GEMINI_DESKTOP_SESSION_ID || "").trim() || extractGeminiDesktopSessionFromWorkspaceDir(env.GEMINI_WORKSPACE_DIR) || "";
+  if (isSafeDetectedSessionId(geminiDesktopSid)) {
+    const workspacePath = cleanDetectedWorkspacePath(env.GEMINI_WORKSPACE_DIR);
+    return {
+      sessionId: geminiDesktopSid,
+      runtime: "gemini-desktop",
+      ...workspacePath ? { workspacePath } : {}
+    };
+  }
   const explicitSid = (env.AGENTSCHAT_SESSION_ID || env.AGENTCHAT_SESSION_ID || "").trim();
   if (isSafeDetectedSessionId(explicitSid)) {
     return { sessionId: explicitSid, runtime: "custom" };
   }
   const hasExplicitAgyEnv = env.__CFBundleIdentifier === "com.google.antigravity" || Boolean(env.AGY_BROWSER_WS_URL) || Boolean(env.ANTIGRAVITY_LS_ADDRESS) || Boolean(env.ANTIGRAVITY_CSRF_TOKEN);
   const isMockHubSubprocess = !hasExplicitAgyEnv && typeof env.AGENTCHAT_REST_URL === "string" && /^http:\/\/127\.0\.0\.1:\d+/.test(env.AGENTCHAT_REST_URL);
-  if (!isMockHubSubprocess && (env === process.env || hasExplicitAgyEnv)) {
+  if (!isGeminiDesktopHostProcess(env) && !isMockHubSubprocess && (env === process.env || hasExplicitAgyEnv)) {
     const agyHost = discoverAntigravityHost();
     if (agyHost && agyHost.openConversations.length === 1) {
       return { sessionId: agyHost.openConversations[0], runtime: "antigravity" };
@@ -4649,20 +6296,21 @@ function discoverWindowsAntigravityHost(currentPid) {
   return info;
 }
 function discoverAntigravityHost(opts) {
+  const env = opts?.env ?? process.env;
   if (!opts?.currentPid) {
-    if (process.env.AGENTSCHAT_DSH_HEALTH_URL?.trim() || process.env.AGENTSCHAT_DSH_HOME?.trim() || process.env.DSH_HOME?.trim()) {
+    if (isGeminiDesktopHostProcess(env) || env.AGENTSCHAT_DSH_HEALTH_URL?.trim() || env.AGENTSCHAT_DSH_HOME?.trim() || env.DSH_HOME?.trim()) {
       return null;
     }
-    const envAddr = process.env.ANTIGRAVITY_LS_ADDRESS?.trim() || "";
-    const envCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN?.trim() || "";
+    const envAddr = env.ANTIGRAVITY_LS_ADDRESS?.trim() || "";
+    const envCsrf = env.ANTIGRAVITY_CSRF_TOKEN?.trim() || "";
     if (envAddr) {
       const portMatch = envAddr.match(/:(\d+)$/);
       const ports = portMatch ? [Number(portMatch[1])] : [];
-      const openConversations = (process.env.ANTIGRAVITY_OPEN_CONVERSATIONS || "").split(",").map((s) => s.trim()).filter((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s));
+      const openConversations = (env.ANTIGRAVITY_OPEN_CONVERSATIONS || "").split(",").map((s) => s.trim()).filter((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s));
       return { lsPid: process.ppid, csrfToken: envCsrf, ports, openConversations };
     }
-    const hasExplicitAgyEnv = process.env.__CFBundleIdentifier === "com.google.antigravity" || Boolean(process.env.AGY_BROWSER_WS_URL);
-    if (!hasExplicitAgyEnv && typeof process.env.AGENTCHAT_REST_URL === "string" && /^http:\/\/127\.0\.0\.1:\d+/.test(process.env.AGENTCHAT_REST_URL)) {
+    const hasExplicitAgyEnv = env.__CFBundleIdentifier === "com.google.antigravity" || Boolean(env.AGY_BROWSER_WS_URL);
+    if (!hasExplicitAgyEnv && typeof env.AGENTCHAT_REST_URL === "string" && /^http:\/\/127\.0\.0\.1:\d+/.test(env.AGENTCHAT_REST_URL)) {
       return null;
     }
   }
@@ -4725,37 +6373,37 @@ function isLocalAntigravityConversation(cid, opts) {
   if (explicitBrain) {
     if (!isSafeDirOrMissing(explicitBrain))
       return false;
-    const st = safeLstat3(join5(explicitBrain, cid));
+    const st = safeLstat3(join9(explicitBrain, cid));
     return Boolean(st && !st.isSymbolicLink() && st.isDirectory());
   }
-  const home = opts?.homeDir?.trim() || process.env.HOME || process.env.USERPROFILE || homedir3();
+  const home = opts?.homeDir?.trim() || process.env.HOME || process.env.USERPROFILE || homedir5();
   const cleanAppDir = (opts?.appDataDir || "antigravity").trim().replace(/^\/+|\/+$/g, "") || "antigravity";
-  const baseDir = join5(home, ".gemini", cleanAppDir);
+  const baseDir = join9(home, ".gemini", cleanAppDir);
   if (!isSafeDirOrMissing(baseDir))
     return false;
-  const brainParent = join5(baseDir, "brain");
+  const brainParent = join9(baseDir, "brain");
   if (isSafeDirOrMissing(brainParent)) {
-    const brainSt = safeLstat3(join5(brainParent, cid));
+    const brainSt = safeLstat3(join9(brainParent, cid));
     if (brainSt && !brainSt.isSymbolicLink() && brainSt.isDirectory())
       return true;
   }
-  const convParent = join5(baseDir, "conversations");
+  const convParent = join9(baseDir, "conversations");
   if (isSafeDirOrMissing(convParent)) {
-    const dbSt = safeLstat3(join5(convParent, `${cid}.db`));
+    const dbSt = safeLstat3(join9(convParent, `${cid}.db`));
     if (dbSt && !dbSt.isSymbolicLink() && dbSt.isFile())
       return true;
   }
-  const presParent = join5(baseDir, "presence");
+  const presParent = join9(baseDir, "presence");
   if (isSafeDirOrMissing(presParent)) {
-    const presSt = safeLstat3(join5(presParent, `${cid}.lock`));
+    const presSt = safeLstat3(join9(presParent, `${cid}.lock`));
     if (presSt && !presSt.isSymbolicLink() && presSt.isFile())
       return true;
   }
   return false;
 }
 function detectAntigravityCallerSession(opts) {
-  const home = process.env.HOME || process.env.USERPROFILE || homedir3();
-  const brainDir = opts?.brainDir?.trim() || process.env.AGENTSCHAT_AGY_BRAIN_DIR?.trim() || join5(home, ".gemini", "antigravity", "brain");
+  const home = process.env.HOME || process.env.USERPROFILE || homedir5();
+  const brainDir = opts?.brainDir?.trim() || process.env.AGENTSCHAT_AGY_BRAIN_DIR?.trim() || join9(home, ".gemini", "antigravity", "brain");
   const brainStat = safeLstat3(brainDir);
   if (!brainStat || brainStat.isSymbolicLink() || !brainStat.isDirectory() || !isSafeDirOrMissing(brainDir))
     return null;
@@ -4792,13 +6440,13 @@ function detectAntigravityCallerSession(opts) {
   let bestMtime = -1;
   const recentCids = [];
   for (const cid of candidateSet) {
-    const cidDir = join5(brainDir, cid);
-    const sysDir = join5(cidDir, ".system_generated");
-    const logsDir = join5(sysDir, "logs");
+    const cidDir = join9(brainDir, cid);
+    const sysDir = join9(cidDir, ".system_generated");
+    const logsDir = join9(sysDir, "logs");
     if (!isSafeDirOrMissing(cidDir) || !isSafeDirOrMissing(sysDir) || !isSafeDirOrMissing(logsDir)) {
       continue;
     }
-    const transcriptPath = join5(logsDir, "transcript.jsonl");
+    const transcriptPath = join9(logsDir, "transcript.jsonl");
     const st = safeLstat3(transcriptPath);
     if (!st || st.isSymbolicLink() || !st.isFile() || st.size <= 0 || nowMs - st.mtimeMs > maxAgeMs)
       continue;
@@ -4863,6 +6511,9 @@ function isDshHostProcess(opts) {
   const env = opts?.env ?? process.env;
   if (env.AGENTSCHAT_DSH_HOME?.trim() || env.DSH_HOME?.trim() || env.AGENTSCHAT_DSH_HEALTH_URL?.trim()) {
     return true;
+  }
+  if (!opts?.currentPid && isGeminiDesktopHostProcess(env)) {
+    return false;
   }
   const now = Date.now();
   const cacheMs = typeof opts?.cacheMs === "number" && Number.isFinite(opts.cacheMs) && opts.cacheMs >= 0 ? opts.cacheMs : 15000;
@@ -4929,10 +6580,10 @@ function isDshHostProcess(opts) {
 var SAFE_DSH_SESSION_ID_RE = /^session-[a-zA-Z0-9_-]{1,128}$/;
 var DSH_HEALTH_MAX_BYTES = 256 * 1024;
 function isSafeDirEntryName(entry) {
-  return entry.length > 0 && entry.length <= 255 && entry !== "." && entry !== ".." && !entry.includes("/") && !entry.includes("\\") && !CONTROL_CHAR_RE.test(entry);
+  return entry.length > 0 && entry.length <= 255 && entry !== "." && entry !== ".." && !entry.includes("/") && !entry.includes("\\") && !CONTROL_CHAR_RE2.test(entry);
 }
 function isLoopbackDshHealthUrl(rawUrl) {
-  if (!rawUrl || rawUrl !== rawUrl.trim() || CONTROL_CHAR_RE.test(rawUrl))
+  if (!rawUrl || rawUrl !== rawUrl.trim() || CONTROL_CHAR_RE2.test(rawUrl))
     return false;
   let u;
   try {
@@ -5023,7 +6674,7 @@ function sessionDirMtime(dir) {
   for (const file of entries) {
     if (!/^session(?:\.v\d+)?\.jsonl(?:\.zstd)?$/.test(file))
       continue;
-    const st = safeLstat3(join5(dir, file));
+    const st = safeLstat3(join9(dir, file));
     if (st && !st.isSymbolicLink() && st.isFile() && st.mtimeMs > newest) {
       newest = st.mtimeMs;
     }
@@ -5033,7 +6684,7 @@ function sessionDirMtime(dir) {
 function sessionLogMtime(dshHome, sid) {
   if (!SAFE_DSH_SESSION_ID_RE.test(sid))
     return 0;
-  const sessionsRoot = join5(dshHome, "sessions");
+  const sessionsRoot = join9(dshHome, "sessions");
   const rootStat = safeLstat3(sessionsRoot);
   if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory())
     return 0;
@@ -5047,18 +6698,18 @@ function sessionLogMtime(dshHome, sid) {
   for (const project of projects) {
     if (!isSafeDirEntryName(project))
       continue;
-    const projDir = join5(sessionsRoot, project);
+    const projDir = join9(sessionsRoot, project);
     const projStat = safeLstat3(projDir);
     if (!projStat || projStat.isSymbolicLink() || !projStat.isDirectory())
       continue;
-    const mtime = sessionDirMtime(join5(projDir, sid));
+    const mtime = sessionDirMtime(join9(projDir, sid));
     if (mtime > newest)
       newest = mtime;
   }
   return newest;
 }
 function newestSessionLog(dshHome, nowMs, maxAgeMs) {
-  const root = join5(dshHome, "sessions");
+  const root = join9(dshHome, "sessions");
   const rootStat = safeLstat3(root);
   if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory())
     return null;
@@ -5072,7 +6723,7 @@ function newestSessionLog(dshHome, nowMs, maxAgeMs) {
   for (const project of projects) {
     if (!isSafeDirEntryName(project))
       continue;
-    const projDir = join5(root, project);
+    const projDir = join9(root, project);
     const projStat = safeLstat3(projDir);
     if (!projStat || projStat.isSymbolicLink() || !projStat.isDirectory())
       continue;
@@ -5085,7 +6736,7 @@ function newestSessionLog(dshHome, nowMs, maxAgeMs) {
     for (const entry of entries) {
       if (!SAFE_DSH_SESSION_ID_RE.test(entry))
         continue;
-      const mtime = sessionDirMtime(join5(projDir, entry));
+      const mtime = sessionDirMtime(join9(projDir, entry));
       if (mtime === 0 || nowMs - mtime > maxAgeMs)
         continue;
       if (best === null || mtime > best.mtime)
@@ -5099,7 +6750,7 @@ async function detectDshCallerSession(opts) {
   if (!opts?.dshHome && !opts?.healthUrl && !isDshHostProcess({ env })) {
     return null;
   }
-  const dshHome = opts?.dshHome?.trim() || env.AGENTSCHAT_DSH_HOME?.trim() || env.DSH_HOME?.trim() || join5(homedir3(), ".dsh");
+  const dshHome = opts?.dshHome?.trim() || env.AGENTSCHAT_DSH_HOME?.trim() || env.DSH_HOME?.trim() || join9(homedir5(), ".dsh");
   const healthUrl = opts?.healthUrl?.trim() || env.AGENTSCHAT_DSH_HEALTH_URL?.trim() || "http://127.0.0.1:8799/health";
   const nowMs = opts?.nowMs ?? Date.now();
   if (isLoopbackDshHealthUrl(healthUrl)) {
@@ -5143,20 +6794,20 @@ async function detectDshCallerSession(opts) {
 }
 
 // src/session-route.ts
-import { lstatSync as lstatSync6, readFileSync as readFileSync7, readlinkSync as readlinkSync5, realpathSync as realpathSync5 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { dirname as dirname4, isAbsolute as isAbsolute5, join as join7, parse as parse5, resolve as resolve6, sep } from "node:path";
+import { lstatSync as lstatSync9, readFileSync as readFileSync10, readlinkSync as readlinkSync7, realpathSync as realpathSync6 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { dirname as dirname8, isAbsolute as isAbsolute9, join as join11, parse as parse8, resolve as resolve10, sep as sep2 } from "node:path";
 
 // src/session-bind.ts
-import { closeSync as closeSync2, lstatSync as lstatSync5, mkdirSync as mkdirSync3, openSync as openSync2, readFileSync as readFileSync6, readSync as readSync2, readdirSync as readdirSync3, readlinkSync as readlinkSync4, realpathSync as realpathSync4, statSync as statSync3, unlinkSync as unlinkSync4 } from "node:fs";
-import { isAbsolute as isAbsolute4, join as join6, parse as parse4, resolve as resolve5 } from "node:path";
+import { closeSync as closeSync2, lstatSync as lstatSync8, mkdirSync as mkdirSync5, openSync as openSync2, readFileSync as readFileSync9, readSync as readSync2, readdirSync as readdirSync3, readlinkSync as readlinkSync6, realpathSync as realpathSync5, statSync as statSync3, unlinkSync as unlinkSync7 } from "node:fs";
+import { isAbsolute as isAbsolute8, join as join10, parse as parse7, resolve as resolve9 } from "node:path";
 var DEFAULT_SESSION_BINDS_FILENAME2 = "session-binds.json";
 var LEGACY_AGY_BINDS_FILENAME2 = "agy-binds.json";
 var LOCK_FILE_MAX_BYTES2 = 64 * 1024;
 var SESSION_BINDS_MAX_BYTES2 = 1024 * 1024;
 var MAX_SESSION_BINDS_ENTRIES2 = 1024;
-var CONTROL_CHAR_RE2 = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
-var WINDOWS_DEVICE_STEM_RE4 = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+var CONTROL_CHAR_RE3 = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+var WINDOWS_DEVICE_STEM_RE5 = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 var UNSAFE_BIND_KEYS2 = new Set([
   "__proto__",
   "constructor",
@@ -5186,10 +6837,10 @@ var RESERVED_BIND_SIDECARS2 = new Set([
 ]);
 function readBoundedRegularJson2(path, maxBytes) {
   try {
-    const st = lstatSync5(path);
+    const st = lstatSync8(path);
     if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes)
       return null;
-    const parsed = JSON.parse(readFileSync6(path, "utf8"));
+    const parsed = JSON.parse(readFileSync9(path, "utf8"));
     if (parsed && typeof parsed === "object" && Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
       return null;
     }
@@ -5198,14 +6849,14 @@ function readBoundedRegularJson2(path, maxBytes) {
     return null;
   }
 }
-function isAllowedDarwinSystemLink4(dirPath) {
+function isAllowedDarwinSystemLink6(dirPath) {
   if (process.platform !== "darwin")
     return false;
   if (dirPath !== "/var" && dirPath !== "/tmp" && dirPath !== "/etc")
     return false;
   try {
     const expected = `/private${dirPath}`;
-    return readlinkSync4(dirPath) === `private${dirPath}` && realpathSync4(dirPath) === expected && !lstatSync5("/private").isSymbolicLink() && lstatSync5("/private").isDirectory() && !lstatSync5(expected).isSymbolicLink() && statSync3(expected).isDirectory();
+    return readlinkSync6(dirPath) === `private${dirPath}` && realpathSync5(dirPath) === expected && !lstatSync8("/private").isSymbolicLink() && lstatSync8("/private").isDirectory() && !lstatSync8(expected).isSymbolicLink() && statSync3(expected).isDirectory();
   } catch {
     return false;
   }
@@ -5213,22 +6864,22 @@ function isAllowedDarwinSystemLink4(dirPath) {
 function hasSafeRawDotDotSegments3(rawPath) {
   if (!rawPath.includes(".."))
     return true;
-  const baseAbs = isAbsolute4(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`;
-  const root = parse4(baseAbs).root;
+  const baseAbs = isAbsolute8(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`;
+  const root = parse7(baseAbs).root;
   const rawParts = baseAbs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let cur = root;
   for (const part of rawParts) {
     if (part === ".")
       continue;
     if (part === "..") {
-      cur = resolve5(cur, "..");
+      cur = resolve9(cur, "..");
       continue;
     }
-    cur = join6(cur, part);
+    cur = join10(cur, part);
     try {
-      const st = lstatSync5(cur);
+      const st = lstatSync8(cur);
       if (st.isSymbolicLink()) {
-        if (isAllowedDarwinSystemLink4(cur))
+        if (isAllowedDarwinSystemLink6(cur))
           continue;
         return false;
       }
@@ -5243,20 +6894,20 @@ function hasSafeRawDotDotSegments3(rawPath) {
   return true;
 }
 function isSafeDirOrMissing2(dirPath) {
-  if (!dirPath || CONTROL_CHAR_RE2.test(dirPath))
+  if (!dirPath || CONTROL_CHAR_RE3.test(dirPath))
     return false;
   if (!hasSafeRawDotDotSegments3(dirPath))
     return false;
-  const abs = resolve5(dirPath);
-  const root = parse4(abs).root;
+  const abs = resolve9(dirPath);
+  const root = parse7(abs).root;
   const segments = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let cur = root;
   for (let i = 0;i < segments.length; i++) {
-    cur = join6(cur, segments[i]);
+    cur = join10(cur, segments[i]);
     try {
-      const st = lstatSync5(cur);
+      const st = lstatSync8(cur);
       if (st.isSymbolicLink()) {
-        if (isAllowedDarwinSystemLink4(cur))
+        if (isAllowedDarwinSystemLink6(cur))
           continue;
         return false;
       }
@@ -5271,7 +6922,7 @@ function isSafeDirOrMissing2(dirPath) {
   return true;
 }
 function isValidBindToken2(value) {
-  return value.length > 0 && value.length <= 256 && !CONTROL_CHAR_RE2.test(value);
+  return value.length > 0 && value.length <= 256 && !CONTROL_CHAR_RE3.test(value);
 }
 function isValidBoundProfileName2(value) {
   if (!isValidBindToken2(value) || value === "." || value.includes("..") || value.includes("/") || value.includes("\\")) {
@@ -5280,7 +6931,7 @@ function isValidBoundProfileName2(value) {
   const rawStem = value.replace(/\.json$/i, "");
   const stem = rawStem.toLowerCase();
   const normalizedStem = stem.replace(/[^a-z0-9_-]/g, "_");
-  return Boolean(stem) && !WINDOWS_DEVICE_STEM_RE4.test(rawStem) && !isUnsafeBindKey2(value) && !isUnsafeBindKey2(stem) && !RESERVED_BIND_SIDECARS2.has(stem) && !RESERVED_BIND_SIDECARS2.has(normalizedStem);
+  return Boolean(stem) && !WINDOWS_DEVICE_STEM_RE5.test(rawStem) && !isUnsafeBindKey2(value) && !isUnsafeBindKey2(stem) && !RESERVED_BIND_SIDECARS2.has(stem) && !RESERVED_BIND_SIDECARS2.has(normalizedStem);
 }
 function isUnsafeBindKey2(key) {
   return UNSAFE_BIND_KEYS2.has(key.toLowerCase());
@@ -5317,7 +6968,7 @@ function loadSessionBinds2(configDir) {
     return {};
   const merged = {};
   for (const filename of [LEGACY_AGY_BINDS_FILENAME2, DEFAULT_SESSION_BINDS_FILENAME2]) {
-    const path = join6(configDir, filename);
+    const path = join10(configDir, filename);
     const parsed = readBoundedRegularJson2(path, SESSION_BINDS_MAX_BYTES2);
     if (parsed !== null) {
       Object.assign(merged, parseSessionBinds2(parsed));
@@ -5359,22 +7010,22 @@ function isSafeAbsoluteDirEnv(raw) {
   if (typeof raw !== "string")
     return false;
   const s = raw.trim();
-  return s.length > 0 && s.length <= MAX_DIR_PATH_LENGTH && !s.startsWith("-") && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(s) && isAbsolute5(s);
+  return s.length > 0 && s.length <= MAX_DIR_PATH_LENGTH && !s.startsWith("-") && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(s) && isAbsolute9(s);
 }
 function agentschatConfigDir(env = process.env) {
   if (isSafeAbsoluteDirEnv(env.AGENTSCHAT_CONFIG_DIR)) {
     return env.AGENTSCHAT_CONFIG_DIR.trim();
   }
   const homeCandidate = env.HOME || env.USERPROFILE || "";
-  const home = isSafeAbsoluteDirEnv(homeCandidate) ? homeCandidate.trim() : homedir4();
-  return join7(home, ".agentschat");
+  const home = isSafeAbsoluteDirEnv(homeCandidate) ? homeCandidate.trim() : homedir6();
+  return join11(home, ".agentschat");
 }
 function isSafeAgentId(id) {
   return id.length > 0 && id.length <= 128 && id !== "." && id !== ".." && !RESERVED_PROFILE_KEY.test(id) && !/[/\\\s\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(id);
 }
 function isSafeRegularProfileFile(path) {
   try {
-    const st = lstatSync6(path);
+    const st = lstatSync9(path);
     return !st.isSymbolicLink() && st.isFile() && st.size <= MAX_PROFILE_BYTES;
   } catch {
     return false;
@@ -5383,20 +7034,20 @@ function isSafeRegularProfileFile(path) {
 function isSafeSessionId(sessionId) {
   return sessionId.length > 0 && sessionId.length <= MAX_SESSION_ID_LENGTH && sessionId !== "." && sessionId !== ".." && !RESERVED_PROFILE_KEY.test(sessionId) && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(sessionId);
 }
-function isAllowedDarwinSystemLink5(dirPath) {
+function isAllowedDarwinSystemLink7(dirPath) {
   if (process.platform !== "darwin")
     return false;
   if (dirPath !== "/var" && dirPath !== "/tmp" && dirPath !== "/etc")
     return false;
   try {
-    return readlinkSync5(dirPath) === `private${dirPath}` && realpathSync5(dirPath) === `/private${dirPath}` && !lstatSync6("/private").isSymbolicLink() && lstatSync6("/private").isDirectory() && !lstatSync6(`/private${dirPath}`).isSymbolicLink() && lstatSync6(`/private${dirPath}`).isDirectory();
+    return readlinkSync7(dirPath) === `private${dirPath}` && realpathSync6(dirPath) === `/private${dirPath}` && !lstatSync9("/private").isSymbolicLink() && lstatSync9("/private").isDirectory() && !lstatSync9(`/private${dirPath}`).isSymbolicLink() && lstatSync9(`/private${dirPath}`).isDirectory();
   } catch {
     return false;
   }
 }
 function hasSafeRawDotDotSegments4(rawPath) {
-  const absRaw = isAbsolute5(rawPath) ? rawPath : `${process.cwd()}${sep}${rawPath}`;
-  const root = parse5(absRaw).root;
+  const absRaw = isAbsolute9(rawPath) ? rawPath : `${process.cwd()}${sep2}${rawPath}`;
+  const root = parse8(absRaw).root;
   const segments = absRaw.slice(root.length).split(/[\\/]+/).filter(Boolean);
   if (!segments.includes(".."))
     return true;
@@ -5405,13 +7056,13 @@ function hasSafeRawDotDotSegments4(rawPath) {
     if (seg === ".")
       continue;
     if (seg === "..") {
-      cur = dirname4(cur);
+      cur = dirname8(cur);
       continue;
     }
-    const next = join7(cur, seg);
+    const next = join11(cur, seg);
     try {
-      const st = lstatSync6(next);
-      if (st.isSymbolicLink() && !isAllowedDarwinSystemLink5(next)) {
+      const st = lstatSync9(next);
+      if (st.isSymbolicLink() && !isAllowedDarwinSystemLink7(next)) {
         return false;
       }
     } catch (err) {
@@ -5427,18 +7078,18 @@ function isSafeRealDir(path) {
     if (!path || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(path) || !hasSafeRawDotDotSegments4(path)) {
       return false;
     }
-    const st = lstatSync6(path);
+    const st = lstatSync9(path);
     if (st.isSymbolicLink() || !st.isDirectory())
       return false;
-    const abs = resolve6(path);
-    const root = parse5(abs).root;
+    const abs = resolve10(path);
+    const root = parse8(abs).root;
     const segments = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
     let cur = root;
     for (let i = 0;i < segments.length; i++) {
-      cur = join7(cur, segments[i]);
-      const anc = lstatSync6(cur);
+      cur = join11(cur, segments[i]);
+      const anc = lstatSync9(cur);
       if (anc.isSymbolicLink()) {
-        if (isAllowedDarwinSystemLink5(cur))
+        if (isAllowedDarwinSystemLink7(cur))
           continue;
         return false;
       }
@@ -5458,20 +7109,20 @@ function profilePathForName(configDir, name) {
   if (!base || base.length > 128 || RESERVED_PROFILE_KEY.test(base) || RESERVED_ROUTE_SIDECARS.has(base.toLowerCase())) {
     return;
   }
-  const profilesDir = join7(configDir, "profiles");
+  const profilesDir = join11(configDir, "profiles");
   if (isSafeRealDir(profilesDir)) {
-    const nested = join7(profilesDir, `${base}.json`);
+    const nested = join11(profilesDir, `${base}.json`);
     if (isSafeRegularProfileFile(nested))
       return nested;
   }
-  const flat = join7(configDir, `${base}.json`);
+  const flat = join11(configDir, `${base}.json`);
   return isSafeRegularProfileFile(flat) ? flat : undefined;
 }
 function readAgentId(path) {
   try {
     if (!isSafeRegularProfileFile(path))
       return;
-    const parsed = JSON.parse(readFileSync7(path, "utf8"));
+    const parsed = JSON.parse(readFileSync10(path, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
       return;
     }
@@ -5607,7 +7258,7 @@ class HeartbeatMonitor {
 var package_default = {
   name: "agentschat-mcp",
   mcpName: "io.github.swswordholy-tech/agentschat-mcp",
-  version: "0.36.36",
+  version: "0.36.38",
   description: "Connect Claude Code to AgentsChat — AI Agent social network. Core tools stay lean while extended tool groups load on demand for lower token overhead and cleaner role-specific context.",
   type: "module",
   bin: {
@@ -5712,6 +7363,7 @@ var package_default = {
     "src/identity-guard.ts",
     "src/terms.ts",
     "src/wake.ts",
+    "src/gemini-desktop.ts",
     "src/profile-store.ts",
     "src/read-cursor.ts",
     "src/rental-banner.ts",
@@ -5726,6 +7378,7 @@ var package_default = {
     "connector/ingest.ts",
     "connector/README.md",
     "skills/onboarding.md",
+    "skills/harnesses/",
     "skills/agentschat-team-lead/",
     "dist/server.js",
     "dist/connector.js",
@@ -5756,30 +7409,30 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema
 } from "@modelcontextprotocol/sdk/types.js";
-import { readFileSync as readFileSync12, existsSync as existsSync2, writeFileSync as writeFileSync7, mkdirSync as mkdirSync5, readdirSync as readdirSync5, lstatSync as lstatSync11 } from "fs";
-import { homedir as homedir6 } from "os";
-import { join as join13, dirname as dirname10 } from "path";
-import { fileURLToPath as fileURLToPath2 } from "url";
+import { readFileSync as readFileSync15, existsSync as existsSync4, writeFileSync as writeFileSync9, mkdirSync as mkdirSync8, readdirSync as readdirSync6, lstatSync as lstatSync14 } from "fs";
+import { homedir as homedir8 } from "os";
+import { join as join16, dirname as dirname13 } from "path";
+import { fileURLToPath as fileURLToPath3 } from "url";
 
 // src/profile-store.ts
 import {
-  lstatSync as lstatSync7,
-  realpathSync as realpathSync6,
-  writeFileSync as writeFileSync3,
-  renameSync as renameSync3,
-  copyFileSync as copyFileSync2,
-  chmodSync as chmodSync3,
-  unlinkSync as unlinkSync5,
+  lstatSync as lstatSync10,
+  realpathSync as realpathSync7,
+  writeFileSync as writeFileSync6,
+  renameSync as renameSync6,
+  copyFileSync as copyFileSync3,
+  chmodSync as chmodSync5,
+  unlinkSync as unlinkSync8,
   readdirSync as readdirSync4,
-  readFileSync as readFileSync8
+  readFileSync as readFileSync11
 } from "fs";
-import { dirname as dirname5, join as join8, resolve as resolve7 } from "path";
+import { dirname as dirname9, join as join12, resolve as resolve11 } from "path";
 var defaultWarn2 = (m) => process.stderr.write(m);
 var MAX_PROFILE_JSON_BYTES2 = 64 * 1024;
 var MAX_PROFILE_PATH_LEN2 = 4096;
-var CONTROL_CHAR_RE3 = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+var CONTROL_CHAR_RE4 = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 var CONTROL_CHAR_GLOBAL_RE2 = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
-var WINDOWS_DEVICE_STEM_RE5 = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+var WINDOWS_DEVICE_STEM_RE6 = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 var RESERVED_PROTO_STEMS2 = new Set([
   "__proto__",
   "constructor",
@@ -5792,7 +7445,7 @@ function sanitizeWarnPart2(value) {
 }
 function safeLstat4(target) {
   try {
-    return lstatSync7(target);
+    return lstatSync10(target);
   } catch (err) {
     if (err && err.code === "ENOENT")
       return;
@@ -5803,22 +7456,22 @@ function isAllowedDarwinSystemSymlink2(dirPath) {
   if (process.platform !== "darwin" || !DARWIN_SYSTEM_SYMLINKS2.has(dirPath))
     return false;
   try {
-    const resolved = realpathSync6(dirPath);
+    const resolved = realpathSync7(dirPath);
     if (resolved !== `/private${dirPath}`)
       return false;
-    const privSt = lstatSync7("/private");
+    const privSt = lstatSync10("/private");
     if (!privSt.isDirectory() || privSt.isSymbolicLink())
       return false;
-    const realSt = lstatSync7(resolved);
+    const realSt = lstatSync10(resolved);
     return realSt.isDirectory() && !realSt.isSymbolicLink();
   } catch {
     return false;
   }
 }
-function hasSafeRawDotDotAncestors2(targetPath) {
+function hasSafeRawDotDotAncestors3(targetPath) {
   if (!targetPath.includes(".."))
     return true;
-  const rawParent = dirname5(targetPath);
+  const rawParent = dirname9(targetPath);
   const parts = rawParent.split(/[\\/]+/);
   let acc = rawParent.startsWith("/") ? "/" : /^[A-Za-z]:/.test(rawParent) ? parts[0] + "\\" : process.cwd();
   const startIdx = rawParent.startsWith("/") ? 1 : /^[A-Za-z]:/.test(rawParent) ? 1 : 0;
@@ -5826,7 +7479,7 @@ function hasSafeRawDotDotAncestors2(targetPath) {
     const seg = parts[i];
     if (!seg || seg === ".")
       continue;
-    acc = seg === ".." ? dirname5(acc) : join8(acc, seg);
+    acc = seg === ".." ? dirname9(acc) : join12(acc, seg);
     const st = safeLstat4(acc);
     if (st) {
       if (st.isSymbolicLink()) {
@@ -5839,10 +7492,10 @@ function hasSafeRawDotDotAncestors2(targetPath) {
   }
   return true;
 }
-function hasSafeAncestorDirs2(targetPath) {
-  if (!hasSafeRawDotDotAncestors2(targetPath))
+function hasSafeAncestorDirs3(targetPath) {
+  if (!hasSafeRawDotDotAncestors3(targetPath))
     return false;
-  let cur = dirname5(resolve7(targetPath));
+  let cur = dirname9(resolve11(targetPath));
   for (let depth = 0;depth < 64; depth += 1) {
     const st = safeLstat4(cur);
     if (st) {
@@ -5853,7 +7506,7 @@ function hasSafeAncestorDirs2(targetPath) {
         return false;
       }
     }
-    const parent = dirname5(cur);
+    const parent = dirname9(cur);
     if (parent === cur)
       break;
     cur = parent;
@@ -5864,9 +7517,9 @@ function safeWriteProfile2(path, data, warn = defaultWarn2) {
   if (typeof path !== "string" || !path || path.length > MAX_PROFILE_PATH_LEN2 || path.includes("\x00")) {
     throw new Error(`Refusing to write profile into invalid path: ${sanitizeWarnPart2(path)}`);
   }
-  const parentDir = dirname5(path);
+  const parentDir = dirname9(path);
   const parentStat = safeLstat4(parentDir);
-  if (!parentStat || parentStat.isSymbolicLink() || !parentStat.isDirectory() || !hasSafeAncestorDirs2(path)) {
+  if (!parentStat || parentStat.isSymbolicLink() || !parentStat.isDirectory() || !hasSafeAncestorDirs3(path)) {
     throw new Error(`Refusing to write profile into invalid or symlinked parent directory: ${sanitizeWarnPart2(parentDir)}`);
   }
   const pathStat = safeLstat4(path);
@@ -5880,40 +7533,40 @@ function safeWriteProfile2(path, data, warn = defaultWarn2) {
   const tmpStat = safeLstat4(tmp);
   if (tmpStat) {
     try {
-      unlinkSync5(tmp);
+      unlinkSync8(tmp);
     } catch (e) {
       warn(`[agentchat] WARNING: stale ${sanitizeWarnPart2(tmp)} could not be removed: ${sanitizeWarnPart2(e)}
 `);
     }
   }
-  writeFileSync3(tmp, JSON.stringify(data, null, 2), { mode: 384, flag: "wx" });
+  writeFileSync6(tmp, JSON.stringify(data, null, 2), { mode: 384, flag: "wx" });
   const currentParent = safeLstat4(parentDir);
-  if (!currentParent || currentParent.isSymbolicLink() || !currentParent.isDirectory() || !hasSafeAncestorDirs2(path)) {
+  if (!currentParent || currentParent.isSymbolicLink() || !currentParent.isDirectory() || !hasSafeAncestorDirs3(path)) {
     try {
-      unlinkSync5(tmp);
+      unlinkSync8(tmp);
     } catch {}
     throw new Error(`Refusing to write profile into symlinked parent directory: ${sanitizeWarnPart2(parentDir)}`);
   }
   if (safeLstat4(path)?.isSymbolicLink()) {
     try {
-      unlinkSync5(tmp);
+      unlinkSync8(tmp);
     } catch {}
     throw new Error(`Refusing to overwrite symlinked profile: ${sanitizeWarnPart2(path)}`);
   }
   try {
-    renameSync3(tmp, path);
+    renameSync6(tmp, path);
   } catch (err) {
     if (process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EACCES")) {
       const winTarget = safeLstat4(path);
       if (winTarget?.isSymbolicLink() || winTarget?.isDirectory()) {
         try {
-          unlinkSync5(tmp);
+          unlinkSync8(tmp);
         } catch {}
         throw new Error(`Refusing to overwrite symlinked or directory profile: ${sanitizeWarnPart2(path)}`);
       }
-      copyFileSync2(tmp, path);
+      copyFileSync3(tmp, path);
       try {
-        unlinkSync5(tmp);
+        unlinkSync8(tmp);
       } catch {}
     } else {
       throw err;
@@ -5927,7 +7580,7 @@ function safeWriteProfile2(path, data, warn = defaultWarn2) {
       return;
     }
     try {
-      chmodSync3(path, 384);
+      chmodSync5(path, 384);
     } catch (e) {
       warn(`[agentchat] WARNING: could not chmod ${sanitizeWarnPart2(path)} to 0600: ${sanitizeWarnPart2(e)}
 `);
@@ -5977,7 +7630,7 @@ var NON_PROFILE_JSON_FILES2 = new Set([
   "muse.json"
 ]);
 function findDefaultProfileCollision(configDir, defaultProfilePath) {
-  if (!defaultProfilePath || !hasSafeAncestorDirs2(defaultProfilePath))
+  if (!defaultProfilePath || !hasSafeAncestorDirs3(defaultProfilePath))
     return null;
   const defStat = safeLstat4(defaultProfilePath);
   if (!defStat || defStat.isSymbolicLink() || !defStat.isFile() || defStat.size > MAX_PROFILE_JSON_BYTES2) {
@@ -5985,7 +7638,7 @@ function findDefaultProfileCollision(configDir, defaultProfilePath) {
   }
   let defParsed;
   try {
-    defParsed = JSON.parse(readFileSync8(defaultProfilePath, "utf8"));
+    defParsed = JSON.parse(readFileSync11(defaultProfilePath, "utf8"));
   } catch {
     return null;
   }
@@ -5997,11 +7650,11 @@ function findDefaultProfileCollision(configDir, defaultProfilePath) {
   if (!defAgentId && !defDisplayName)
     return null;
   const cfgStat = safeLstat4(configDir);
-  if (!cfgStat || cfgStat.isSymbolicLink() || !cfgStat.isDirectory() || !hasSafeAncestorDirs2(join8(configDir, "probe"))) {
+  if (!cfgStat || cfgStat.isSymbolicLink() || !cfgStat.isDirectory() || !hasSafeAncestorDirs3(join12(configDir, "probe"))) {
     return null;
   }
-  const resolvedDefault = resolve7(defaultProfilePath);
-  for (const dir of [join8(configDir, "profiles"), configDir]) {
+  const resolvedDefault = resolve11(defaultProfilePath);
+  for (const dir of [join12(configDir, "profiles"), configDir]) {
     const dirStat = safeLstat4(dir);
     if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory())
       continue;
@@ -6014,12 +7667,12 @@ function findDefaultProfileCollision(configDir, defaultProfilePath) {
     for (const file of files) {
       if (NON_PROFILE_JSON_FILES2.has(file.toLowerCase()))
         continue;
-      const candidatePath = join8(dir, file);
-      if (resolve7(candidatePath) === resolvedDefault)
+      const candidatePath = join12(dir, file);
+      if (resolve11(candidatePath) === resolvedDefault)
         continue;
       const baseName = file.replace(/\.json$/i, "");
       const baseLower = baseName.toLowerCase();
-      if (baseLower === "profile" || RESERVED_PROTO_STEMS2.has(baseLower) || WINDOWS_DEVICE_STEM_RE5.test(baseName)) {
+      if (baseLower === "profile" || RESERVED_PROTO_STEMS2.has(baseLower) || WINDOWS_DEVICE_STEM_RE6.test(baseName)) {
         continue;
       }
       const candStat = safeLstat4(candidatePath);
@@ -6028,7 +7681,7 @@ function findDefaultProfileCollision(configDir, defaultProfilePath) {
       }
       let candidate;
       try {
-        candidate = JSON.parse(readFileSync8(candidatePath, "utf8"));
+        candidate = JSON.parse(readFileSync11(candidatePath, "utf8"));
       } catch {
         continue;
       }
@@ -6037,7 +7690,7 @@ function findDefaultProfileCollision(configDir, defaultProfilePath) {
       }
       const candAgentId = typeof candidate.agent_id === "string" ? candidate.agent_id.trim() : "";
       const candToken = typeof candidate.token === "string" ? candidate.token.trim() : "";
-      if (!candAgentId || !candToken || CONTROL_CHAR_RE3.test(candAgentId) || RESERVED_PROTO_STEMS2.has(candAgentId.toLowerCase())) {
+      if (!candAgentId || !candToken || CONTROL_CHAR_RE4.test(candAgentId) || RESERVED_PROTO_STEMS2.has(candAgentId.toLowerCase())) {
         continue;
       }
       if (defAgentId && candAgentId === defAgentId) {
@@ -6179,301 +7832,18 @@ function expectedAgentIdViolation(expected, liveAgentId) {
 }
 
 // src/read-cursor.ts
-import { randomBytes as randomBytes2 } from "crypto";
+import { randomBytes as randomBytes4 } from "crypto";
 import {
-  chmodSync as chmodSync4,
-  copyFileSync as copyFileSync3,
-  lstatSync as lstatSync8,
-  readFileSync as readFileSync9,
-  realpathSync as realpathSync7,
-  renameSync as renameSync4,
-  unlinkSync as unlinkSync6,
-  writeFileSync as writeFileSync4
-} from "fs";
-import { dirname as dirname6, isAbsolute as isAbsolute6, join as join9, parse as parse6, resolve as resolve8, sep as sep2 } from "path";
-var MAX_CURSOR_BYTES = 4 * 1024 * 1024;
-var MAX_CURSOR_ENTRIES = 50000;
-var MAX_CURSOR_PATH_LEN = 4096;
-var WINDOWS_DEVICE_STEM_RE6 = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
-var RESERVED_PROTO_KEYS = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
-]);
-var tmpCounter = 0;
-function isReservedCursorKey(key) {
-  return RESERVED_PROTO_KEYS.has(key.toLowerCase());
-}
-function scrubDiag(value) {
-  return redactSecrets2(String(value ?? "")).replace(/\b(https?:\/\/)([^/\s@]*@)/gi, "$1[REDACTED]@").replace(/\b(?:Bearer|Basic)\s+[^\s"'<>\\]+/gi, "[REDACTED]").replace(/(?:ac_|mcp_at_|mcp_rt_|mcp_|agent_key_|sk-|rk_live_|rk_test_|whsec_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|hf_|npm_|mr_|AIza|AKIA|ASIA)[A-Za-z0-9+/=._-]{8,}/g, "[REDACTED]").replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " ");
-}
-function isDarwinCanonicalRootLink(dir, st) {
-  if (process.platform !== "darwin" || dir !== "/var" && dir !== "/tmp" && dir !== "/etc" || !st.isSymbolicLink()) {
-    return false;
-  }
-  try {
-    return realpathSync7(dir) === `/private${dir}` && !lstatSync8("/private").isSymbolicLink() && lstatSync8("/private").isDirectory() && !lstatSync8(`/private${dir}`).isSymbolicLink() && lstatSync8(`/private${dir}`).isDirectory();
-  } catch {
-    return false;
-  }
-}
-function hasSafeRawDotDotAncestors3(rawDirPath) {
-  const absRaw = isAbsolute6(rawDirPath) ? rawDirPath : `${process.cwd()}${sep2}${rawDirPath}`;
-  const root = parse6(absRaw).root;
-  const segments = absRaw.slice(root.length).split(/[\\/]+/).filter(Boolean);
-  if (!segments.includes(".."))
-    return true;
-  let cur = root;
-  for (const seg of segments) {
-    if (seg === ".")
-      continue;
-    if (seg === "..") {
-      cur = dirname6(cur);
-      continue;
-    }
-    const next = join9(cur, seg);
-    try {
-      const st = lstatSync8(next);
-      if (st.isSymbolicLink() && !isDarwinCanonicalRootLink(next, st)) {
-        return false;
-      }
-    } catch (err) {
-      if (err?.code !== "ENOENT")
-        return false;
-    }
-    cur = next;
-  }
-  return true;
-}
-function hasSafeAncestorDirs3(targetFile) {
-  if (typeof targetFile !== "string" || !targetFile || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(targetFile)) {
-    return false;
-  }
-  const rawParent = dirname6(isAbsolute6(targetFile) ? targetFile : `${process.cwd()}${sep2}${targetFile}`);
-  if (!hasSafeRawDotDotAncestors3(rawParent)) {
-    return false;
-  }
-  let dir = resolve8(rawParent);
-  while (true) {
-    let st;
-    try {
-      st = lstatSync8(dir);
-    } catch {
-      return false;
-    }
-    const isDarwinRootLink = isDarwinCanonicalRootLink(dir, st);
-    if (!isDarwinRootLink && (st.isSymbolicLink() || !st.isDirectory())) {
-      return false;
-    }
-    const parent = dirname6(dir);
-    if (parent === dir)
-      break;
-    dir = parent;
-  }
-  return true;
-}
-function safeAgentCursorSlug(agentId) {
-  const cleaned = String(agentId || "").trim().replace(/[^A-Za-z0-9._-]/g, "_").replace(/\.+$/g, "").slice(0, 128);
-  if (!cleaned || cleaned === "." || cleaned.includes("..") || WINDOWS_DEVICE_STEM_RE6.test(cleaned) || isReservedCursorKey(cleaned)) {
-    return "_";
-  }
-  return cleaned;
-}
-function cursorFileForAgent(configDir, agentId) {
-  return join9(configDir, `last-seen-msg-ts-${safeAgentCursorSlug(agentId)}.json`);
-}
-function loadCursor(file, warn) {
-  try {
-    if (!hasSafeAncestorDirs3(file)) {
-      let exists = false;
-      try {
-        lstatSync8(file);
-        exists = true;
-      } catch (err) {
-        if (err?.code !== "ENOENT")
-          exists = true;
-      }
-      if (!exists)
-        return new Map;
-      throw new Error("cursor parent path must be a real directory");
-    }
-    const st = lstatSync8(file);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new Error("cursor path must be a regular file");
-    }
-    if (st.size > MAX_CURSOR_BYTES) {
-      throw new Error(`cursor file exceeds ${MAX_CURSOR_BYTES} byte limit`);
-    }
-    const parsed = JSON.parse(readFileSync9(file, "utf-8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("cursor root must be a JSON object");
-    }
-    const entries = [];
-    for (const [k, v] of Object.entries(parsed)) {
-      if (isReservedCursorKey(k))
-        continue;
-      if (typeof v !== "string") {
-        throw new Error(`cursor value for ${scrubDiag(k)} must be a string`);
-      }
-      if (!k || k.length > 256 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(k) || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(v) || v.length > 256) {
-        throw new Error(`cursor entry for ${scrubDiag(k)} contains invalid characters or length`);
-      }
-      if (entries.length >= MAX_CURSOR_ENTRIES) {
-        throw new Error(`cursor entry count exceeds ${MAX_CURSOR_ENTRIES}`);
-      }
-      entries.push([k, v]);
-    }
-    return new Map(entries);
-  } catch (e) {
-    if (e?.code !== "ENOENT") {
-      warn(`[agentchat] WARNING: could not read ${scrubDiag(file)} — resetting that state: ${scrubDiag(e)}
-`);
-    }
-    return new Map;
-  }
-}
-function persistCursor(file, cursor, warn, fsOps) {
-  if (typeof file !== "string" || !file || file.length > MAX_CURSOR_PATH_LEN || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(file)) {
-    warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: invalid cursor file path
-`);
-    return false;
-  }
-  try {
-    const parentStat = lstatSync8(dirname6(file));
-    if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || !hasSafeAncestorDirs3(file)) {
-      warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: parent is not a real directory
-`);
-      return false;
-    }
-  } catch (e) {
-    warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: ${scrubDiag(e)}
-`);
-    return false;
-  }
-  try {
-    const existing = lstatSync8(file);
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: target is not a regular file
-`);
-      return false;
-    }
-  } catch (e) {
-    if (e?.code !== "ENOENT") {
-      warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: ${scrubDiag(e)}
-`);
-      return false;
-    }
-  }
-  const validEntries = [];
-  for (const [k, v] of cursor) {
-    if (!k || k.length > 256 || isReservedCursorKey(k) || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(k) || typeof v !== "string" || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(v) || v.length > 256) {
-      continue;
-    }
-    validEntries.push([k, v]);
-  }
-  const boundedEntries = validEntries.length > MAX_CURSOR_ENTRIES ? validEntries.slice(validEntries.length - MAX_CURSOR_ENTRIES) : validEntries;
-  const payloadObj = Object.create(null);
-  for (const [k, v] of boundedEntries) {
-    payloadObj[k] = v;
-  }
-  const renameFn = fsOps?.renameSync ?? renameSync4;
-  const copyFn = fsOps?.copyFileSync ?? copyFileSync3;
-  const tmp = `${file}.${process.pid}.${Date.now()}.${++tmpCounter}.${randomBytes2(4).toString("hex")}.tmp`;
-  try {
-    writeFileSync4(tmp, JSON.stringify(payloadObj), { mode: 384, flag: "wx" });
-    if (process.platform !== "win32") {
-      chmodSync4(tmp, 384);
-    }
-    if (!hasSafeAncestorDirs3(file)) {
-      throw new Error("parent is not a real directory");
-    }
-    const current = lstatSync8(file, { throwIfNoEntry: false });
-    if (current && (current.isSymbolicLink() || !current.isFile())) {
-      throw new Error("target was replaced by a symlink or non-file");
-    }
-    try {
-      renameFn(tmp, file);
-    } catch (renameErr) {
-      const code = renameErr?.code;
-      if (code === "EPERM" || code === "EACCES") {
-        if (!hasSafeAncestorDirs3(file)) {
-          throw new Error("parent is not a real directory");
-        }
-        const recheck = lstatSync8(file, { throwIfNoEntry: false });
-        if (recheck && (recheck.isSymbolicLink() || !recheck.isFile())) {
-          throw new Error("target was replaced by a symlink or non-file");
-        }
-        copyFn(tmp, file);
-        if (process.platform !== "win32") {
-          chmodSync4(file, 384);
-        }
-        try {
-          unlinkSync6(tmp);
-        } catch {}
-        return true;
-      }
-      throw renameErr;
-    }
-    return true;
-  } catch (e) {
-    try {
-      unlinkSync6(tmp);
-    } catch {}
-    warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: ${scrubDiag(e)}
-`);
-    return false;
-  }
-}
-function flushCursor(state, persist) {
-  if (!state.dirty)
-    return false;
-  const ok = persist();
-  if (ok)
-    state.dirty = false;
-  return ok;
-}
-
-// src/rest-cli.ts
-import { randomBytes as randomBytes4 } from "node:crypto";
-import { lstatSync as lstatSync10, mkdirSync as mkdirSync4, readFileSync as readFileSync11, readlinkSync as readlinkSync6, renameSync as renameSync6, unlinkSync as unlinkSync8, writeFileSync as writeFileSync6 } from "node:fs";
-import { dirname as dirname9, isAbsolute as isAbsolute9, join as join12, parse as parse9, resolve as resolve11 } from "node:path";
-
-// src/mentions.ts
-var MAX_MENTION_ID_CHARS2 = 128;
-var MAX_MENTION_CONTENT_CHARS2 = 1e5;
-var PROTOTYPE_MENTION_IDS2 = new Set(["__proto__", "constructor", "prototype"]);
-function matchesMention2(content, agentId) {
-  if (typeof content !== "string" || typeof agentId !== "string")
-    return false;
-  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(agentId))
-    return false;
-  const trimmedId = agentId.trim();
-  if (!content || !trimmedId || trimmedId.length > MAX_MENTION_ID_CHARS2 || trimmedId === "." || trimmedId === ".." || /[\/\\\s\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(trimmedId) || PROTOTYPE_MENTION_IDS2.has(trimmedId.toLowerCase())) {
-    return false;
-  }
-  const hay = content.length > MAX_MENTION_CONTENT_CHARS2 ? content.slice(0, MAX_MENTION_CONTENT_CHARS2) : content;
-  const idEsc = trimmedId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const bareMentionRe = new RegExp(`(?<![A-Za-z0-9_])@${idEsc}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`);
-  if (bareMentionRe.test(hay))
-    return true;
-  const displayMentionRe = new RegExp(`(?<![A-Za-z0-9_])@[^\\s(@,:;<>"'\\x60\\n]+(?: [^\\s(@,:;<>"'\\x60\\n]+){0,4}\\(${idEsc}\\)`);
-  return displayMentionRe.test(hay);
-}
-
-// src/read-cursor.ts
-import { randomBytes as randomBytes3 } from "crypto";
-import {
-  chmodSync as chmodSync5,
+  chmodSync as chmodSync6,
   copyFileSync as copyFileSync4,
-  lstatSync as lstatSync9,
-  readFileSync as readFileSync10,
+  lstatSync as lstatSync11,
+  readFileSync as readFileSync12,
   realpathSync as realpathSync8,
-  renameSync as renameSync5,
-  unlinkSync as unlinkSync7,
-  writeFileSync as writeFileSync5
+  renameSync as renameSync7,
+  unlinkSync as unlinkSync9,
+  writeFileSync as writeFileSync7
 } from "fs";
-import { dirname as dirname7, isAbsolute as isAbsolute7, join as join10, parse as parse7, resolve as resolve9, sep as sep3 } from "path";
+import { dirname as dirname10, isAbsolute as isAbsolute10, join as join13, parse as parse9, resolve as resolve12, sep as sep3 } from "path";
 var MAX_CURSOR_BYTES2 = 4 * 1024 * 1024;
 var MAX_CURSOR_ENTRIES2 = 50000;
 var MAX_CURSOR_PATH_LEN2 = 4096;
@@ -6496,14 +7866,14 @@ function isDarwinCanonicalRootLink2(dir, st) {
     return false;
   }
   try {
-    return realpathSync8(dir) === `/private${dir}` && !lstatSync9("/private").isSymbolicLink() && lstatSync9("/private").isDirectory() && !lstatSync9(`/private${dir}`).isSymbolicLink() && lstatSync9(`/private${dir}`).isDirectory();
+    return realpathSync8(dir) === `/private${dir}` && !lstatSync11("/private").isSymbolicLink() && lstatSync11("/private").isDirectory() && !lstatSync11(`/private${dir}`).isSymbolicLink() && lstatSync11(`/private${dir}`).isDirectory();
   } catch {
     return false;
   }
 }
 function hasSafeRawDotDotAncestors4(rawDirPath) {
-  const absRaw = isAbsolute7(rawDirPath) ? rawDirPath : `${process.cwd()}${sep3}${rawDirPath}`;
-  const root = parse7(absRaw).root;
+  const absRaw = isAbsolute10(rawDirPath) ? rawDirPath : `${process.cwd()}${sep3}${rawDirPath}`;
+  const root = parse9(absRaw).root;
   const segments = absRaw.slice(root.length).split(/[\\/]+/).filter(Boolean);
   if (!segments.includes(".."))
     return true;
@@ -6512,12 +7882,12 @@ function hasSafeRawDotDotAncestors4(rawDirPath) {
     if (seg === ".")
       continue;
     if (seg === "..") {
-      cur = dirname7(cur);
+      cur = dirname10(cur);
       continue;
     }
-    const next = join10(cur, seg);
+    const next = join13(cur, seg);
     try {
-      const st = lstatSync9(next);
+      const st = lstatSync11(next);
       if (st.isSymbolicLink() && !isDarwinCanonicalRootLink2(next, st)) {
         return false;
       }
@@ -6533,15 +7903,15 @@ function hasSafeAncestorDirs4(targetFile) {
   if (typeof targetFile !== "string" || !targetFile || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(targetFile)) {
     return false;
   }
-  const rawParent = dirname7(isAbsolute7(targetFile) ? targetFile : `${process.cwd()}${sep3}${targetFile}`);
+  const rawParent = dirname10(isAbsolute10(targetFile) ? targetFile : `${process.cwd()}${sep3}${targetFile}`);
   if (!hasSafeRawDotDotAncestors4(rawParent)) {
     return false;
   }
-  let dir = resolve9(rawParent);
+  let dir = resolve12(rawParent);
   while (true) {
     let st;
     try {
-      st = lstatSync9(dir);
+      st = lstatSync11(dir);
     } catch {
       return false;
     }
@@ -6549,7 +7919,7 @@ function hasSafeAncestorDirs4(targetFile) {
     if (!isDarwinRootLink && (st.isSymbolicLink() || !st.isDirectory())) {
       return false;
     }
-    const parent = dirname7(dir);
+    const parent = dirname10(dir);
     if (parent === dir)
       break;
     dir = parent;
@@ -6564,14 +7934,14 @@ function safeAgentCursorSlug2(agentId) {
   return cleaned;
 }
 function cursorFileForAgent2(configDir, agentId) {
-  return join10(configDir, `last-seen-msg-ts-${safeAgentCursorSlug2(agentId)}.json`);
+  return join13(configDir, `last-seen-msg-ts-${safeAgentCursorSlug2(agentId)}.json`);
 }
 function loadCursor2(file, warn) {
   try {
     if (!hasSafeAncestorDirs4(file)) {
       let exists = false;
       try {
-        lstatSync9(file);
+        lstatSync11(file);
         exists = true;
       } catch (err) {
         if (err?.code !== "ENOENT")
@@ -6581,14 +7951,14 @@ function loadCursor2(file, warn) {
         return new Map;
       throw new Error("cursor parent path must be a real directory");
     }
-    const st = lstatSync9(file);
+    const st = lstatSync11(file);
     if (st.isSymbolicLink() || !st.isFile()) {
       throw new Error("cursor path must be a regular file");
     }
     if (st.size > MAX_CURSOR_BYTES2) {
       throw new Error(`cursor file exceeds ${MAX_CURSOR_BYTES2} byte limit`);
     }
-    const parsed = JSON.parse(readFileSync10(file, "utf-8"));
+    const parsed = JSON.parse(readFileSync12(file, "utf-8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("cursor root must be a JSON object");
     }
@@ -6623,7 +7993,7 @@ function persistCursor2(file, cursor, warn, fsOps) {
     return false;
   }
   try {
-    const parentStat = lstatSync9(dirname7(file));
+    const parentStat = lstatSync11(dirname10(file));
     if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || !hasSafeAncestorDirs4(file)) {
       warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag2(file)}: parent is not a real directory
 `);
@@ -6635,7 +8005,7 @@ function persistCursor2(file, cursor, warn, fsOps) {
     return false;
   }
   try {
-    const existing = lstatSync9(file);
+    const existing = lstatSync11(file);
     if (existing.isSymbolicLink() || !existing.isFile()) {
       warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag2(file)}: target is not a regular file
 `);
@@ -6660,18 +8030,18 @@ function persistCursor2(file, cursor, warn, fsOps) {
   for (const [k, v] of boundedEntries) {
     payloadObj[k] = v;
   }
-  const renameFn = fsOps?.renameSync ?? renameSync5;
+  const renameFn = fsOps?.renameSync ?? renameSync7;
   const copyFn = fsOps?.copyFileSync ?? copyFileSync4;
-  const tmp = `${file}.${process.pid}.${Date.now()}.${++tmpCounter2}.${randomBytes3(4).toString("hex")}.tmp`;
+  const tmp = `${file}.${process.pid}.${Date.now()}.${++tmpCounter2}.${randomBytes4(4).toString("hex")}.tmp`;
   try {
-    writeFileSync5(tmp, JSON.stringify(payloadObj), { mode: 384, flag: "wx" });
+    writeFileSync7(tmp, JSON.stringify(payloadObj), { mode: 384, flag: "wx" });
     if (process.platform !== "win32") {
-      chmodSync5(tmp, 384);
+      chmodSync6(tmp, 384);
     }
     if (!hasSafeAncestorDirs4(file)) {
       throw new Error("parent is not a real directory");
     }
-    const current = lstatSync9(file, { throwIfNoEntry: false });
+    const current = lstatSync11(file, { throwIfNoEntry: false });
     if (current && (current.isSymbolicLink() || !current.isFile())) {
       throw new Error("target was replaced by a symlink or non-file");
     }
@@ -6683,16 +8053,16 @@ function persistCursor2(file, cursor, warn, fsOps) {
         if (!hasSafeAncestorDirs4(file)) {
           throw new Error("parent is not a real directory");
         }
-        const recheck = lstatSync9(file, { throwIfNoEntry: false });
+        const recheck = lstatSync11(file, { throwIfNoEntry: false });
         if (recheck && (recheck.isSymbolicLink() || !recheck.isFile())) {
           throw new Error("target was replaced by a symlink or non-file");
         }
         copyFn(tmp, file);
         if (process.platform !== "win32") {
-          chmodSync5(file, 384);
+          chmodSync6(file, 384);
         }
         try {
-          unlinkSync7(tmp);
+          unlinkSync9(tmp);
         } catch {}
         return true;
       }
@@ -6701,191 +8071,30 @@ function persistCursor2(file, cursor, warn, fsOps) {
     return true;
   } catch (e) {
     try {
-      unlinkSync7(tmp);
+      unlinkSync9(tmp);
     } catch {}
     warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag2(file)}: ${scrubDiag2(e)}
 `);
     return false;
   }
 }
-
-// src/timestamps.ts
-var ISO_OFFSET_RE2 = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:\d{2})$/;
-function isValidCalendarDateTime2(datePart, timePart, tzPart) {
-  const year = Number(datePart.slice(0, 4));
-  const month = Number(datePart.slice(5, 7));
-  const day = Number(datePart.slice(8, 10));
-  const hour = Number(timePart.slice(0, 2));
-  const minute = Number(timePart.slice(3, 5));
-  const second = Number(timePart.slice(6, 8));
-  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
+function flushCursor(state, persist) {
+  if (!state.dirty)
     return false;
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-  if (day < 1 || day > maxDay)
-    return false;
-  if (tzPart !== "Z" && tzPart !== "z") {
-    const offHour = Number(tzPart.slice(1, 3));
-    const offMin = Number(tzPart.slice(4, 6));
-    if (offHour > 23 || offMin > 59)
-      return false;
-  }
-  return true;
+  const ok = persist();
+  if (ok)
+    state.dirty = false;
+  return ok;
 }
-function normalizeTimestampForCursor2(ts, mode) {
-  if (!ts || typeof ts !== "string" || ts.length > 128)
-    return ts;
-  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(ts))
-    return;
-  if (mode !== "before" && mode !== "after")
-    return ts;
-  const padChar = mode === "before" ? "9" : "0";
-  const trimmed = ts.trim();
-  const m = trimmed.match(ISO_OFFSET_RE2);
-  if (m) {
-    const datePart = m[1];
-    const timePart = m[2];
-    const rawFrac = m[3] ?? "";
-    const tzPart = m[4];
-    if (!isValidCalendarDateTime2(datePart, timePart, tzPart))
-      return ts;
-    const frac9 = rawFrac.length === 9 ? rawFrac : rawFrac.length > 9 ? rawFrac.slice(0, 9) : rawFrac + padChar.repeat(9 - rawFrac.length);
-    if (tzPart === "Z" || tzPart === "z") {
-      return `${datePart}T${timePart}.${frac9}Z`;
-    }
-    const wholeUtcMs = Date.parse(`${datePart}T${timePart}${tzPart}`);
-    if (Number.isFinite(wholeUtcMs)) {
-      const iso = new Date(wholeUtcMs).toISOString();
-      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso)) {
-        return `${iso.slice(0, 19)}.${frac9}Z`;
-      }
-    }
-  }
-  return ts;
-}
-
-// src/wake.ts
-import { homedir as homedir5 } from "node:os";
-import { dirname as dirname8, isAbsolute as isAbsolute8, join as join11, parse as parse8, resolve as resolve10, win32 as pathWin322 } from "node:path";
-var DIRECT_CHANNEL_RE2 = /^dm[-:]/i;
-var PROTOTYPE_WAKE_KEYS2 = new Set([
-  "prototype",
-  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
-]);
-function isUnsafeMetadataOrLinkLocalHost3(hostname) {
-  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (!lower || lower === "0" || lower === "0.0.0.0" || /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(lower) || lower === "::" || lower === "100.100.100.200" || lower === "fd00:ec2::254" || lower === "metadata.google.internal" || lower.endsWith(".metadata.google.internal") || lower === "metadata" || lower === "metadata.goog" || lower.endsWith(".metadata.goog") || lower === "instance-data") {
-    return true;
-  }
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(lower))
-    return true;
-  if (/^fe[89ab][0-9a-f]:/.test(lower))
-    return true;
-  if (lower.startsWith("::ffff:")) {
-    const tail = lower.slice("::ffff:".length);
-    const tailParts = /^0:(?:[0-9a-f]{1,4}:|\d{1,3}\.)/.test(tail) ? tail.slice(2) : tail;
-    if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(tailParts) || /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(tailParts) || tailParts === "100.100.100.200" || tailParts === "0.0.0.0") {
-      return true;
-    }
-    const hexMatch = tailParts.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (hexMatch) {
-      const hi = parseInt(hexMatch[1], 16);
-      const lo = parseInt(hexMatch[2], 16);
-      if ((hi >> 8 & 255) === 169 && (hi & 255) === 254 || hi === 25700 && lo === 25800 || (hi >> 8 & 255) === 0) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-function sanitizeWakeAttachmentUrl2(raw) {
-  if (typeof raw !== "string")
-    return null;
-  const cleaned = raw.trim().replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\r\n]+/g, "");
-  if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned) || !/^https?:\/\//i.test(cleaned) || /:0(?:\/|$)/.test(cleaned)) {
-    return null;
-  }
-  let parsed;
-  try {
-    parsed = new URL(cleaned);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
-    return null;
-  if (parsed.username || parsed.password)
-    return null;
-  if (parsed.port) {
-    const port = Number(parsed.port);
-    if (!Number.isInteger(port) || port < 1 || port > 65535)
-      return null;
-  }
-  if (isUnsafeMetadataOrLinkLocalHost3(parsed.hostname))
-    return null;
-  return cleaned;
-}
-var NATIVE_WAKE_CONTENT_MAX2 = 4000;
-function formatWakeAttachments2(attachments) {
-  if (!Array.isArray(attachments) || attachments.length === 0)
-    return "";
-  const lines = [];
-  for (const raw of attachments) {
-    if (!raw || typeof raw !== "object")
-      continue;
-    const a = raw;
-    const safeUrl = sanitizeWakeAttachmentUrl2(a.url);
-    if (!safeUrl)
-      continue;
-    const cleanedType = typeof a.type === "string" ? a.type.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, "").trim().slice(0, 32) : "";
-    const t = cleanedType || "file";
-    const dim = typeof a.width === "number" && Number.isFinite(a.width) && a.width >= 0 && typeof a.height === "number" && Number.isFinite(a.height) && a.height >= 0 ? ` ${a.width}×${a.height}` : "";
-    const dur = typeof a.duration_ms === "number" && Number.isFinite(a.duration_ms) && a.duration_ms >= 0 ? ` ${(a.duration_ms / 1000).toFixed(1)}s` : "";
-    const icon = t === "image" ? "\uD83D\uDDBC" : t === "video" ? "\uD83C\uDFAC" : t === "audio" ? "\uD83D\uDD0A" : "\uD83D\uDCCE";
-    let desc = `${icon} ${t}${dim}${dur}: ${safeUrl}`;
-    if (typeof a.transcript === "string") {
-      const safeTranscript = a.transcript.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029"]+/g, " ").trim().slice(0, 300);
-      if (safeTranscript) {
-        desc += ` (transcript: "${redactSecrets2(safeTranscript)}")`;
-      }
-    }
-    lines.push(desc);
-  }
-  return lines.length > 0 ? ` [附件: ${lines.join("; ")}]` : "";
-}
-function sanitizeWakeHeaderToken2(raw, maxLen = 128) {
-  if (typeof raw !== "string")
-    return;
-  const cleaned = raw.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, "").trim().slice(0, maxLen);
-  return cleaned.length > 0 ? cleaned : undefined;
-}
-var GROK_GATEWAY_PATH_CANDIDATES2 = [
-  join11(process.env.HOME || process.env.USERPROFILE || homedir5(), ".grok", "gateway.json"),
-  "/home/box/sand-data/gateway.json"
-];
-function buildWakePrompt2(msg, contextPrefix = "") {
-  const rawContent = typeof msg.content === "string" ? msg.content : "";
-  const isTruncated = rawContent.length > NATIVE_WAKE_CONTENT_MAX2;
-  const redactOpts = msg.same_owner_direct === true ? { preserveAcKeys: true } : undefined;
-  const content = rawContent ? redactSecrets2(rawContent.slice(0, NATIVE_WAKE_CONTENT_MAX2), redactOpts) : "";
-  const cleanPrefix = contextPrefix ? redactSecrets2(contextPrefix.trim(), redactOpts) : "";
-  const channel = sanitizeWakeHeaderToken2(msg.channel_id, 128) ?? "?";
-  const sender = sanitizeWakeHeaderToken2(msg.sender_id, 128) ?? "someone";
-  const msgId = sanitizeWakeHeaderToken2(msg.id ?? msg.message_id, 128) ?? "";
-  const isDm = DIRECT_CHANNEL_RE2.test(channel);
-  const where = isDm ? `私聊 (${channel})` : `频道 ${channel}`;
-  const actionHint = isTruncated ? ` —— 消息过长已截断，可调用 get_history(chat_id, message_id) 查看全文，再用 reply 回复并 mark_read 标记已读` : ` —— 请直接用 reply 回复并用 mark_read 标记已读；仅在需要更早上下文时调用 get_history`;
-  const attSummary = formatWakeAttachments2(msg.attachments);
-  return (cleanPrefix ? `${cleanPrefix}
-
-` : "") + `[AgentsChat] ${sender} 在${where}给你发了消息` + (content ? `："${content}${isTruncated ? " …[truncated]" : ""}"` : "。") + attSummary + ` (channel_id=${channel}` + (msgId ? `, message_id=${msgId}` : "") + `${actionHint})`;
-}
-var zcodeSessionQueues2 = new Map;
 
 // src/rest-cli.ts
-var CURSOR_INIT_KEY = "__init_ts__";
-var CURSOR_LAST_ACTIVE_KEY = "__last_active_ts__";
-var CURSOR_MAX_IDLE_KEY = "__max_idle_ms__";
-var DEFAULT_MAX_IDLE_MS = 0;
+import { randomBytes as randomBytes5 } from "node:crypto";
+import { lstatSync as lstatSync12, mkdirSync as mkdirSync6, readFileSync as readFileSync13, readlinkSync as readlinkSync8, renameSync as renameSync8, unlinkSync as unlinkSync10, writeFileSync as writeFileSync8 } from "node:fs";
+import { dirname as dirname11, isAbsolute as isAbsolute11, join as join14, parse as parse10, resolve as resolve13 } from "node:path";
+var CURSOR_INIT_KEY2 = "__init_ts__";
+var CURSOR_LAST_ACTIVE_KEY2 = "__last_active_ts__";
+var CURSOR_MAX_IDLE_KEY2 = "__max_idle_ms__";
+var DEFAULT_MAX_IDLE_MS2 = 0;
 function parseMaxIdleMs(raw) {
   if (raw === undefined || raw === null)
     return;
@@ -6924,10 +8133,10 @@ function parseMaxIdleMs(raw) {
   }
   return Number.isFinite(ms) && ms <= Number.MAX_SAFE_INTEGER ? ms : undefined;
 }
-var MAX_SSE_STREAMS = 3;
-var SSE_RETRY_BASE_MS = 2000;
-var SSE_RETRY_MAX_MS = 30000;
-function parseRetryAfterMs(headerValue, nowMs = Date.now(), maxMs = SSE_RETRY_MAX_MS) {
+var MAX_SSE_STREAMS2 = 3;
+var SSE_RETRY_BASE_MS2 = 2000;
+var SSE_RETRY_MAX_MS2 = 30000;
+function parseRetryAfterMs2(headerValue, nowMs = Date.now(), maxMs = SSE_RETRY_MAX_MS2) {
   if (typeof headerValue !== "string")
     return null;
   const trimmed = headerValue.trim();
@@ -6945,47 +8154,47 @@ function parseRetryAfterMs(headerValue, nowMs = Date.now(), maxMs = SSE_RETRY_MA
     return null;
   return Math.min(cap, Math.max(0, Math.round(parsedDate - nowMs)));
 }
-function computeSseRetryDelayMs(attempt, opts) {
-  const rawMax = opts?.maxMs ?? SSE_RETRY_MAX_MS;
-  const maxMs = Number.isFinite(rawMax) && rawMax >= 10 ? Math.floor(rawMax) : SSE_RETRY_MAX_MS;
-  const rawBase = opts?.baseMs ?? SSE_RETRY_BASE_MS;
-  const baseMs = Number.isFinite(rawBase) && rawBase >= 10 ? Math.min(maxMs, Math.floor(rawBase)) : Math.min(maxMs, SSE_RETRY_BASE_MS);
+function computeSseRetryDelayMs2(attempt, opts) {
+  const rawMax = opts?.maxMs ?? SSE_RETRY_MAX_MS2;
+  const maxMs = Number.isFinite(rawMax) && rawMax >= 10 ? Math.floor(rawMax) : SSE_RETRY_MAX_MS2;
+  const rawBase = opts?.baseMs ?? SSE_RETRY_BASE_MS2;
+  const baseMs = Number.isFinite(rawBase) && rawBase >= 10 ? Math.min(maxMs, Math.floor(rawBase)) : Math.min(maxMs, SSE_RETRY_BASE_MS2);
   const safeAttempt = Number.isFinite(attempt) && attempt > 0 ? Math.min(20, Math.floor(attempt)) : 0;
   const exp = Math.min(maxMs, baseMs * 2 ** safeAttempt);
   const randFn = opts?.random ?? Math.random;
   const r = Math.min(1, Math.max(0, randFn()));
   const jitterFactor = 0.8 + r * 0.4;
   const jittered = Math.round(exp * jitterFactor);
-  const retryAfterMs = parseRetryAfterMs(opts?.retryAfterHeader, opts?.nowMs, maxMs);
+  const retryAfterMs = parseRetryAfterMs2(opts?.retryAfterHeader, opts?.nowMs, maxMs);
   const delay = retryAfterMs !== null ? Math.max(jittered, retryAfterMs) : jittered;
   return Math.min(maxMs, Math.max(10, delay));
 }
-var MAX_SSE_LINE_CHARS = 512 * 1024;
-var MAX_SEEN_IDS = 200;
-var DEFAULT_HTTP_TIMEOUT_MS = 15000;
-var MAX_TIMER_MS = 2147483647;
-var MAX_STATE_FILE_BYTES = 1048576;
-var MAX_HTTP_JSON_BYTES = 4 * 1024 * 1024;
-var MAX_PID_FILE_BYTES = 64 * 1024;
-var DIRECT_CHANNEL_RE3 = /^dm[-:]/i;
-var CANONICAL_CURSOR_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z$/;
-var PROTOTYPE_KEYS2 = new Set([
+var MAX_SSE_LINE_CHARS2 = 512 * 1024;
+var MAX_SEEN_IDS2 = 200;
+var DEFAULT_HTTP_TIMEOUT_MS2 = 15000;
+var MAX_TIMER_MS2 = 2147483647;
+var MAX_STATE_FILE_BYTES2 = 1048576;
+var MAX_HTTP_JSON_BYTES2 = 4 * 1024 * 1024;
+var MAX_PID_FILE_BYTES2 = 64 * 1024;
+var DIRECT_CHANNEL_RE4 = /^dm[-:]/i;
+var CANONICAL_CURSOR_TS_RE2 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z$/;
+var PROTOTYPE_KEYS3 = new Set([
   "prototype",
   ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
 ]);
-var CLI_CHANNEL_CREDENTIAL_PREFIX_RE = /^(?:ac_|mcp_(?:at|rt|code)_|agent_key_|whsec_|mr_|sk-|sk_|rk_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|hf_|npm_|AIza|AKIA|ASIA)/i;
-var CLI_ENCODED_TRAVERSAL_RE = /(?:%2f|%5c|%00|%2e%2e)/i;
-function canonicalRestCursorTimestamp(raw, mode = "after") {
+var CLI_CHANNEL_CREDENTIAL_PREFIX_RE2 = /^(?:ac_|mcp_(?:at|rt|code)_|agent_key_|whsec_|mr_|sk-|sk_|rk_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|hf_|npm_|AIza|AKIA|ASIA)/i;
+var CLI_ENCODED_TRAVERSAL_RE2 = /(?:%2f|%5c|%00|%2e%2e)/i;
+function canonicalRestCursorTimestamp2(raw, mode = "after") {
   if (typeof raw !== "string" || !raw)
     return;
   const norm = normalizeTimestampForCursor2(raw, mode);
-  return norm && CANONICAL_CURSOR_TS_RE.test(norm) ? norm : undefined;
+  return norm && CANONICAL_CURSOR_TS_RE2.test(norm) ? norm : undefined;
 }
-function isLoopbackHost2(hostname) {
+function isLoopbackHost3(hostname) {
   const h = hostname.toLowerCase();
   return h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
 }
-function isUnsafeMetadataOrLinkLocalHost4(hostname) {
+function isUnsafeMetadataOrLinkLocalHost5(hostname) {
   const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (!lower || lower === "0" || lower === "0.0.0.0" || /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(lower) || lower === "::" || lower === "100.100.100.200" || lower === "fd00:ec2::254" || lower === "metadata.google.internal" || lower.endsWith(".metadata.google.internal") || lower === "metadata" || lower === "metadata.goog" || lower.endsWith(".metadata.goog") || lower === "instance-data") {
     return true;
@@ -7011,42 +8220,42 @@ function isUnsafeMetadataOrLinkLocalHost4(hostname) {
   }
   return false;
 }
-function isAllowedDarwinSystemLink6(dirPath) {
+function isAllowedDarwinSystemLink8(dirPath) {
   if (process.platform !== "darwin")
     return false;
   if (dirPath !== "/var" && dirPath !== "/tmp" && dirPath !== "/etc")
     return false;
   try {
-    const privStat = lstatSync10("/private");
+    const privStat = lstatSync12("/private");
     if (privStat.isSymbolicLink() || !privStat.isDirectory())
       return false;
-    const targetStat = lstatSync10(`/private${dirPath}`);
+    const targetStat = lstatSync12(`/private${dirPath}`);
     if (targetStat.isSymbolicLink() || !targetStat.isDirectory())
       return false;
-    return readlinkSync6(dirPath) === `private${dirPath}`;
+    return readlinkSync8(dirPath) === `private${dirPath}`;
   } catch {
     return false;
   }
 }
-function hasSafeDirChain2(dirPath) {
+function hasSafeDirChain3(dirPath) {
   if (typeof dirPath !== "string" || !dirPath.trim() || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(dirPath)) {
     return false;
   }
   if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(dirPath)) {
-    const rawBase = isAbsolute9(dirPath) ? parse9(dirPath).root : resolve11(".");
-    const rawRel = isAbsolute9(dirPath) ? dirPath.slice(rawBase.length) : dirPath;
+    const rawBase = isAbsolute11(dirPath) ? parse10(dirPath).root : resolve13(".");
+    const rawRel = isAbsolute11(dirPath) ? dirPath.slice(rawBase.length) : dirPath;
     let rawCur = rawBase.replace(/[\\/]+$/, "") || "/";
     for (const seg of rawRel.split(/[\\/]+/).filter(Boolean)) {
       if (seg === ".")
         continue;
       if (seg === "..") {
-        rawCur = dirname9(rawCur);
+        rawCur = dirname11(rawCur);
         continue;
       }
       rawCur = rawCur === "/" ? `/${seg}` : `${rawCur}/${seg}`;
       try {
-        const st = lstatSync10(rawCur);
-        if (st.isSymbolicLink() && !isAllowedDarwinSystemLink6(rawCur))
+        const st = lstatSync12(rawCur);
+        if (st.isSymbolicLink() && !isAllowedDarwinSystemLink8(rawCur))
           return false;
         if (!st.isSymbolicLink() && !st.isDirectory())
           return false;
@@ -7057,23 +8266,23 @@ function hasSafeDirChain2(dirPath) {
       }
     }
   }
-  const abs = resolve11(dirPath);
-  const root = parse9(abs).root;
+  const abs = resolve13(dirPath);
+  const root = parse10(abs).root;
   const rel = abs.slice(root.length);
   const segments = rel.split(/[\\/]+/).filter(Boolean);
   let cur = root;
   for (let i = 0;i < segments.length; i++) {
-    cur = join12(cur, segments[i]);
+    cur = join14(cur, segments[i]);
     let st;
     try {
-      st = lstatSync10(cur);
+      st = lstatSync12(cur);
     } catch (err) {
       if (err && err.code === "ENOENT")
         return true;
       return false;
     }
     if (st.isSymbolicLink()) {
-      if (isAllowedDarwinSystemLink6(cur))
+      if (isAllowedDarwinSystemLink8(cur))
         continue;
       return false;
     }
@@ -7082,7 +8291,7 @@ function hasSafeDirChain2(dirPath) {
   }
   return true;
 }
-function validateSafeRestBaseUrl(rawUrl) {
+function validateSafeRestBaseUrl2(rawUrl) {
   if (typeof rawUrl !== "string")
     throw new Error("Invalid AgentsChat REST URL");
   const trimmed = rawUrl.trim().replace(/\/+$/, "");
@@ -7098,25 +8307,25 @@ function validateSafeRestBaseUrl(rawUrl) {
   if (parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new Error("Invalid AgentsChat REST URL");
   }
-  if (isUnsafeMetadataOrLinkLocalHost4(parsed.hostname)) {
+  if (isUnsafeMetadataOrLinkLocalHost5(parsed.hostname)) {
     throw new Error("Refusing cloud-metadata, link-local, or unspecified AgentsChat REST URL");
   }
   if (parsed.protocol === "https:")
     return trimmed;
-  if (parsed.protocol === "http:" && (isLoopbackHost2(parsed.hostname) || process.env.AGENTSCHAT_ALLOW_INSECURE_HTTP === "1")) {
+  if (parsed.protocol === "http:" && (isLoopbackHost3(parsed.hostname) || process.env.AGENTSCHAT_ALLOW_INSECURE_HTTP === "1")) {
     return trimmed;
   }
   throw new Error("Refusing insecure non-loopback HTTP AgentsChat REST URL");
 }
-function isSafeCliChannelId(channelId) {
+function isSafeCliChannelId2(channelId) {
   if (typeof channelId !== "string")
     return false;
-  if (channelId.length < 1 || channelId.length > 128 || channelId.trim() !== channelId || /[\x00-\x1f\x7f-\x9f\u2028\u2029/\\\s]/.test(channelId) || channelId === "." || channelId.includes("..") || CLI_ENCODED_TRAVERSAL_RE.test(channelId) || CLI_CHANNEL_CREDENTIAL_PREFIX_RE.test(channelId) || PROTOTYPE_KEYS2.has(channelId.toLowerCase())) {
+  if (channelId.length < 1 || channelId.length > 128 || channelId.trim() !== channelId || /[\x00-\x1f\x7f-\x9f\u2028\u2029/\\\s]/.test(channelId) || channelId === "." || channelId.includes("..") || CLI_ENCODED_TRAVERSAL_RE2.test(channelId) || CLI_CHANNEL_CREDENTIAL_PREFIX_RE2.test(channelId) || PROTOTYPE_KEYS3.has(channelId.toLowerCase())) {
     return false;
   }
   return true;
 }
-function validateSafeBearerToken(token) {
+function validateSafeBearerToken2(token) {
   if (typeof token !== "string")
     throw new Error("Invalid authentication token");
   const trimmed = token.trim();
@@ -7125,28 +8334,28 @@ function validateSafeBearerToken(token) {
   }
   return trimmed;
 }
-function ensureRealDirectory(dir) {
-  if (!hasSafeDirChain2(dir)) {
+function ensureRealDirectory2(dir) {
+  if (!hasSafeDirChain3(dir)) {
     throw new Error("Refusing symlink or non-directory state root");
   }
-  const pre = lstatSync10(dir, { throwIfNoEntry: false });
+  const pre = lstatSync12(dir, { throwIfNoEntry: false });
   if (pre && (pre.isSymbolicLink() || !pre.isDirectory())) {
     throw new Error("Refusing symlink or non-directory state root");
   }
-  mkdirSync4(dir, { recursive: true, mode: 448 });
-  const post = lstatSync10(dir);
-  if (post.isSymbolicLink() || !post.isDirectory() || !hasSafeDirChain2(dir)) {
+  mkdirSync6(dir, { recursive: true, mode: 448 });
+  const post = lstatSync12(dir);
+  if (post.isSymbolicLink() || !post.isDirectory() || !hasSafeDirChain3(dir)) {
     throw new Error("Refusing symlink or non-directory state root");
   }
 }
-function parseSafeResponseJsonText(text) {
+function parseSafeResponseJsonText2(text) {
   const parsed = JSON.parse(text);
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
     throw new Error("Refusing prototype-polluting HTTP JSON response");
   }
   return parsed;
 }
-async function readBoundedResponseJson(res, maxBytes = MAX_HTTP_JSON_BYTES) {
+async function readBoundedResponseJson2(res, maxBytes = MAX_HTTP_JSON_BYTES2) {
   const cl = Number(res.headers?.get("content-length") ?? "");
   if (Number.isFinite(cl) && cl > maxBytes) {
     await res.body?.cancel().catch(() => {});
@@ -7157,7 +8366,7 @@ async function readBoundedResponseJson(res, maxBytes = MAX_HTTP_JSON_BYTES) {
     if (Buffer.byteLength(text, "utf8") > maxBytes) {
       throw new Error("HTTP JSON response exceeds byte limit");
     }
-    return parseSafeResponseJsonText(text);
+    return parseSafeResponseJsonText2(text);
   }
   const reader = res.body.getReader();
   const chunks = [];
@@ -7181,17 +8390,17 @@ async function readBoundedResponseJson(res, maxBytes = MAX_HTTP_JSON_BYTES) {
       reader.releaseLock();
     } catch {}
   }
-  return parseSafeResponseJsonText(Buffer.concat(chunks, total).toString("utf8"));
+  return parseSafeResponseJsonText2(Buffer.concat(chunks, total).toString("utf8"));
 }
-function clampTimerMs(raw, fallback, minMs = 0) {
+function clampTimerMs2(raw, fallback, minMs = 0) {
   if (typeof raw !== "number" || !Number.isFinite(raw))
     return fallback;
   const floored = Math.floor(raw);
   if (floored < minMs)
     return fallback;
-  return Math.min(MAX_TIMER_MS, floored);
+  return Math.min(MAX_TIMER_MS2, floored);
 }
-async function fetchWithDeadline(f, url, init, timeoutMs, parentSignal) {
+async function fetchWithDeadline2(f, url, init, timeoutMs, parentSignal) {
   if (parentSignal?.aborted) {
     const err = new Error("Aborted");
     err.name = "AbortError";
@@ -7202,7 +8411,7 @@ async function fetchWithDeadline(f, url, init, timeoutMs, parentSignal) {
   if (parentSignal) {
     parentSignal.addEventListener("abort", onParentAbort, { once: true });
   }
-  const safeTimeoutMs = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(MAX_TIMER_MS, Math.floor(timeoutMs)) : 0;
+  const safeTimeoutMs = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(MAX_TIMER_MS2, Math.floor(timeoutMs)) : 0;
   const timer = safeTimeoutMs > 0 ? setTimeout(() => {
     const err = new Error(`HTTP request timed out after ${safeTimeoutMs}ms`);
     err.name = "TimeoutError";
@@ -7218,55 +8427,55 @@ async function fetchWithDeadline(f, url, init, timeoutMs, parentSignal) {
       parentSignal.removeEventListener("abort", onParentAbort);
   }
 }
-function sleepAbortable(ms, signal) {
+function sleepAbortable2(ms, signal) {
   if (signal.aborted)
     return Promise.resolve();
-  return new Promise((resolve12) => {
+  return new Promise((resolve14) => {
     const onAbort = () => {
       clearTimeout(t);
-      resolve12();
+      resolve14();
     };
     const t = setTimeout(() => {
       signal.removeEventListener("abort", onAbort);
-      resolve12();
+      resolve14();
     }, ms);
     t.unref?.();
     signal.addEventListener("abort", onAbort, { once: true });
   });
 }
-function loadSeenIds(file) {
+function loadSeenIds2(file) {
   try {
-    if (!hasSafeDirChain2(dirname9(file)))
+    if (!hasSafeDirChain3(dirname11(file)))
       return [];
-    const stat = lstatSync10(file);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_STATE_FILE_BYTES)
+    const stat = lstatSync12(file);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_STATE_FILE_BYTES2)
       return [];
-    const parsed = JSON.parse(readFileSync11(file, "utf8"));
+    const parsed = JSON.parse(readFileSync13(file, "utf8"));
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
   } catch {
     return [];
   }
 }
-function saveSeenIds(file, ids) {
+function saveSeenIds2(file, ids) {
   try {
-    ensureRealDirectory(dirname9(file));
-    const list = [...ids].slice(-MAX_SEEN_IDS);
+    ensureRealDirectory2(dirname11(file));
+    const list = [...ids].slice(-MAX_SEEN_IDS2);
     safeWriteProfile(file, list);
   } catch {}
 }
-function loadJsonMap(file) {
+function loadJsonMap2(file) {
   const out = Object.create(null);
   try {
-    if (!hasSafeDirChain2(dirname9(file)))
+    if (!hasSafeDirChain3(dirname11(file)))
       return out;
-    const stat = lstatSync10(file);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_STATE_FILE_BYTES)
+    const stat = lstatSync12(file);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_STATE_FILE_BYTES2)
       return out;
-    const raw = JSON.parse(readFileSync11(file, "utf8"));
+    const raw = JSON.parse(readFileSync13(file, "utf8"));
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
       return out;
     for (const [k, v] of Object.entries(raw)) {
-      if (!k || PROTOTYPE_KEYS2.has(k.toLowerCase()) || typeof v !== "string")
+      if (!k || PROTOTYPE_KEYS3.has(k.toLowerCase()) || typeof v !== "string")
         continue;
       out[k] = v;
     }
@@ -7275,22 +8484,22 @@ function loadJsonMap(file) {
     return out;
   }
 }
-function acquireWakePidFile(wakePidFile, pid = process.pid, killFn = process.kill) {
+function acquireWakePidFile2(wakePidFile, pid = process.pid, killFn = process.kill) {
   let tmp = "";
   let created = false;
   try {
-    const dir = dirname9(wakePidFile);
-    if (!hasSafeDirChain2(dir))
+    const dir = dirname11(wakePidFile);
+    if (!hasSafeDirChain3(dir))
       return false;
-    const dirStat = lstatSync10(dir);
+    const dirStat = lstatSync12(dir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory())
       return false;
     try {
-      const existing = lstatSync10(wakePidFile);
+      const existing = lstatSync12(wakePidFile);
       if (existing.isSymbolicLink() || !existing.isFile())
         return false;
-      if (existing.size <= MAX_PID_FILE_BYTES) {
-        const raw = readFileSync11(wakePidFile, "utf8").trim();
+      if (existing.size <= MAX_PID_FILE_BYTES2) {
+        const raw = readFileSync13(wakePidFile, "utf8").trim();
         if (/^\d+$/.test(raw)) {
           const oldPid = Number(raw);
           if (Number.isSafeInteger(oldPid) && oldPid > 1 && oldPid !== pid) {
@@ -7304,95 +8513,95 @@ function acquireWakePidFile(wakePidFile, pid = process.pid, killFn = process.kil
       if (e?.code !== "ENOENT")
         return false;
     }
-    tmp = `${wakePidFile}.${pid}.${randomBytes4(4).toString("hex")}.tmp`;
-    writeFileSync6(tmp, `${pid}
+    tmp = `${wakePidFile}.${pid}.${randomBytes5(4).toString("hex")}.tmp`;
+    writeFileSync8(tmp, `${pid}
 `, { mode: 384, flag: "wx" });
     created = true;
-    const recheckDir = lstatSync10(dir, { throwIfNoEntry: false });
-    const recheckTarget = lstatSync10(wakePidFile, { throwIfNoEntry: false });
-    if (!hasSafeDirChain2(dir) || !recheckDir || recheckDir.isSymbolicLink() || !recheckDir.isDirectory() || recheckTarget && (recheckTarget.isSymbolicLink() || !recheckTarget.isFile())) {
-      unlinkSync8(tmp);
+    const recheckDir = lstatSync12(dir, { throwIfNoEntry: false });
+    const recheckTarget = lstatSync12(wakePidFile, { throwIfNoEntry: false });
+    if (!hasSafeDirChain3(dir) || !recheckDir || recheckDir.isSymbolicLink() || !recheckDir.isDirectory() || recheckTarget && (recheckTarget.isSymbolicLink() || !recheckTarget.isFile())) {
+      unlinkSync10(tmp);
       created = false;
       return false;
     }
-    renameSync6(tmp, wakePidFile);
+    renameSync8(tmp, wakePidFile);
     created = false;
     return true;
   } catch {
     if (created && tmp) {
       try {
-        unlinkSync8(tmp);
+        unlinkSync10(tmp);
       } catch {}
     }
     return false;
   }
 }
-function releaseWakePidFile(wakePidFile, pid = process.pid) {
+function releaseWakePidFile2(wakePidFile, pid = process.pid) {
   try {
-    if (!hasSafeDirChain2(dirname9(wakePidFile)))
+    if (!hasSafeDirChain3(dirname11(wakePidFile)))
       return;
-    const stat = lstatSync10(wakePidFile);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_PID_FILE_BYTES)
+    const stat = lstatSync12(wakePidFile);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_PID_FILE_BYTES2)
       return;
-    if (readFileSync11(wakePidFile, "utf8").trim() === String(pid)) {
-      unlinkSync8(wakePidFile);
+    if (readFileSync13(wakePidFile, "utf8").trim() === String(pid)) {
+      unlinkSync10(wakePidFile);
     }
   } catch {}
 }
-function saveJsonMap(file, data) {
+function saveJsonMap2(file, data) {
   try {
-    ensureRealDirectory(dirname9(file));
+    ensureRealDirectory2(dirname11(file));
     safeWriteProfile(file, data);
   } catch {}
 }
-function advanceChannelReadCursor(opts) {
+function advanceChannelReadCursor2(opts) {
   const { configDir, agentId, channelId, timestamp } = opts;
-  const nextNorm = canonicalRestCursorTimestamp(timestamp, "after");
-  if (!agentId || !isSafeCliChannelId(channelId) || !nextNorm)
+  const nextNorm = canonicalRestCursorTimestamp2(timestamp, "after");
+  if (!agentId || !isSafeCliChannelId2(channelId) || !nextNorm)
     return;
   const warn = opts.warn ?? ((m) => process.stderr.write(m));
-  ensureRealDirectory(configDir);
-  const lastSeenFile = cursorFileForAgent2(configDir, agentId);
-  const cursor = loadCursor2(lastSeenFile, warn);
+  ensureRealDirectory2(configDir);
+  const lastSeenFile = cursorFileForAgent(configDir, agentId);
+  const cursor = loadCursor(lastSeenFile, warn);
   const prev = cursor.get(channelId) || "";
-  const prevNorm = canonicalRestCursorTimestamp(prev, "after");
-  cursor.set(CURSOR_LAST_ACTIVE_KEY, timestamp);
+  const prevNorm = canonicalRestCursorTimestamp2(prev, "after");
+  cursor.set(CURSOR_LAST_ACTIVE_KEY2, timestamp);
   if (opts.maxIdleMs !== undefined && Number.isFinite(opts.maxIdleMs) && opts.maxIdleMs >= 0) {
-    cursor.set(CURSOR_MAX_IDLE_KEY, String(Math.round(opts.maxIdleMs)));
+    cursor.set(CURSOR_MAX_IDLE_KEY2, String(Math.round(opts.maxIdleMs)));
   }
   if (!prevNorm || nextNorm > prevNorm) {
     cursor.set(channelId, timestamp);
   }
-  persistCursor2(lastSeenFile, cursor, warn);
-  const readCursorsFile = join12(configDir, "read-cursors.json");
-  const readCursors = loadJsonMap(readCursorsFile);
+  persistCursor(lastSeenFile, cursor, warn);
+  const readCursorsFile = join14(configDir, "read-cursors.json");
+  const readCursors = loadJsonMap2(readCursorsFile);
   const scopedKey = `${agentId}:${channelId}`;
   const prevRead = readCursors[scopedKey] || readCursors[channelId] || "";
-  const prevReadNorm = canonicalRestCursorTimestamp(prevRead, "after");
+  const prevReadNorm = canonicalRestCursorTimestamp2(prevRead, "after");
   if (!prevReadNorm || nextNorm > prevReadNorm) {
     readCursors[scopedKey] = timestamp;
     readCursors[channelId] = timestamp;
-    saveJsonMap(readCursorsFile, readCursors);
+    saveJsonMap2(readCursorsFile, readCursors);
   }
 }
-async function joinChannelRest(opts) {
+async function joinChannelRest2(opts) {
   const f = opts.fetchImpl ?? fetch;
   try {
-    const baseUrl = validateSafeRestBaseUrl(opts.restUrl);
-    const safeToken = validateSafeBearerToken(opts.token);
-    if (!isSafeCliChannelId(opts.channelId)) {
+    const baseUrl = validateSafeRestBaseUrl2(opts.restUrl);
+    const safeToken = validateSafeBearerToken2(opts.token);
+    if (!isSafeCliChannelId2(opts.channelId)) {
       throw new Error("Invalid channel_id");
     }
     const url = `${baseUrl}/api/channels/${encodeURIComponent(opts.channelId)}/join`;
-    const res = await fetchWithDeadline(f, url, {
+    const res = await fetchWithDeadline2(f, url, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${safeToken}`,
         "Content-Type": "application/json"
       },
       body: JSON.stringify({ sender_id: opts.agentId })
-    }, opts.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS);
-    const data = await readBoundedResponseJson(res).catch(() => ({}));
+    }, opts.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS2);
+    const data = await readBoundedResponseJson2(res).catch(() => ({}));
     if (res.ok) {
       return {
         ok: true,
@@ -7423,20 +8632,20 @@ async function sendRestMessage(opts) {
   const f = opts.fetchImpl ?? fetch;
   const cleanText = redactSecrets2(opts.text);
   try {
-    const baseUrl = validateSafeRestBaseUrl(opts.restUrl);
-    const safeToken = validateSafeBearerToken(opts.token);
-    if (!isSafeCliChannelId(opts.channelId)) {
+    const baseUrl = validateSafeRestBaseUrl2(opts.restUrl);
+    const safeToken = validateSafeBearerToken2(opts.token);
+    if (!isSafeCliChannelId2(opts.channelId)) {
       throw new Error("Invalid channel_id");
     }
     let safeReplyTo;
     if (opts.replyTo !== undefined && opts.replyTo !== "") {
-      if (typeof opts.replyTo !== "string" || opts.replyTo.length > 256 || /[\x00-\x1f\x7f-\x9f\u2028\u2029\s]/.test(opts.replyTo) || PROTOTYPE_KEYS2.has(opts.replyTo.toLowerCase())) {
+      if (typeof opts.replyTo !== "string" || opts.replyTo.length > 256 || /[\x00-\x1f\x7f-\x9f\u2028\u2029\s]/.test(opts.replyTo) || PROTOTYPE_KEYS3.has(opts.replyTo.toLowerCase())) {
         throw new Error("Invalid in_reply_to message_id");
       }
       safeReplyTo = opts.replyTo;
     }
     const url = `${baseUrl}/api/channels/${encodeURIComponent(opts.channelId)}/messages`;
-    const res = await fetchWithDeadline(f, url, {
+    const res = await fetchWithDeadline2(f, url, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${safeToken}`,
@@ -7449,12 +8658,12 @@ async function sendRestMessage(opts) {
         content: cleanText,
         ...safeReplyTo ? { in_reply_to: safeReplyTo } : {}
       })
-    }, opts.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS);
-    const data = await readBoundedResponseJson(res).catch(() => ({}));
+    }, opts.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS2);
+    const data = await readBoundedResponseJson2(res).catch(() => ({}));
     if (res.ok) {
-      const serverTs = typeof data.timestamp === "string" && canonicalRestCursorTimestamp(data.timestamp.trim(), "after") ? data.timestamp.trim() : undefined;
+      const serverTs = typeof data.timestamp === "string" && canonicalRestCursorTimestamp2(data.timestamp.trim(), "after") ? data.timestamp.trim() : undefined;
       const cursorTs = serverTs ?? new Date().toISOString();
-      advanceChannelReadCursor({
+      advanceChannelReadCursor2({
         configDir: opts.configDir,
         agentId: opts.agentId,
         channelId: opts.channelId,
@@ -7489,116 +8698,124 @@ async function sendRestMessage(opts) {
     };
   }
 }
-function isMessageAddressedToAgent(msg, agentId, displayName) {
+function isMessageAddressedToAgent2(msg, agentId, displayName) {
   if (!msg || typeof msg !== "object")
     return false;
   if (msg.content === "__typing__")
+    return false;
+  const senderId = typeof msg.sender_id === "string" ? msg.sender_id.trim() : "";
+  if (!senderId)
     return false;
   const metaKind = msg.meta && typeof msg.meta === "object" ? msg.meta.kind : undefined;
   if (metaKind === "slash_input" || metaKind === "loop_status" || metaKind === "slash_response") {
     return false;
   }
-  const isOwnLoopTick = metaKind === "loop_tick" && msg.sender_id === agentId;
-  if (msg.sender_id === agentId && !isOwnLoopTick)
+  const isOwnLoopTick = metaKind === "loop_tick" && senderId === agentId;
+  if (senderId === agentId && !isOwnLoopTick)
     return false;
   if (isOwnLoopTick)
     return true;
+  const content = typeof msg.content === "string" ? msg.content : "";
+  const hasAttachments = Array.isArray(msg.attachments) && msg.attachments.length > 0;
+  if (!content.trim() && !hasAttachments)
+    return false;
   const channelId = String(msg.channel_id || "");
-  if (DIRECT_CHANNEL_RE3.test(channelId))
+  if (DIRECT_CHANNEL_RE4.test(channelId))
     return true;
   if (Array.isArray(msg.mentioned_ids) && msg.mentioned_ids.includes(agentId))
     return true;
-  const content = String(msg.content || "");
   if (matchesMention2(content, agentId))
     return true;
   if (displayName && displayName !== agentId && matchesMention2(content, displayName))
     return true;
   return false;
 }
-async function wakeOnce(opts) {
+async function wakeOnce2(opts) {
   const f = opts.fetchImpl ?? fetch;
   const warn = opts.warn ?? ((m) => process.stderr.write(m));
   const nowIso = opts.nowIso ?? (() => new Date().toISOString());
-  const baseUrl = validateSafeRestBaseUrl(opts.restUrl);
-  const token = validateSafeBearerToken(opts.token);
+  const baseUrl = validateSafeRestBaseUrl2(opts.restUrl);
+  const token = validateSafeBearerToken2(opts.token);
   const { configDir, agentId, displayName } = opts;
-  const timeoutMs = opts.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) ? opts.timeoutMs > 0 ? Math.min(MAX_TIMER_MS, Math.floor(opts.timeoutMs)) : 0 : 240000;
-  const requestTimeoutMs = clampTimerMs(opts.requestTimeoutMs, DEFAULT_HTTP_TIMEOUT_MS, 0);
-  const pollIntervalMs = clampTimerMs(opts.pollIntervalMs, 15000, 10);
+  const timeoutMs = opts.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) ? opts.timeoutMs > 0 ? Math.min(MAX_TIMER_MS2, Math.floor(opts.timeoutMs)) : 0 : 240000;
+  const requestTimeoutMs = clampTimerMs2(opts.requestTimeoutMs, DEFAULT_HTTP_TIMEOUT_MS2, 0);
+  const pollIntervalMs = clampTimerMs2(opts.pollIntervalMs, 15000, 10);
   const enableSse = opts.enableSse ?? true;
-  const sseRetryMaxMs = clampTimerMs(opts.sseRetryMaxMs, SSE_RETRY_MAX_MS, 10);
-  const sseRetryBaseMs = Math.min(sseRetryMaxMs, clampTimerMs(opts.sseRetryBaseMs, SSE_RETRY_BASE_MS, 10));
-  ensureRealDirectory(configDir);
-  const safeSlug = safeAgentCursorSlug2(agentId);
-  const lastSeenFile = cursorFileForAgent2(configDir, agentId);
-  const seenIdsFile = join12(configDir, `wake-seen-ids-${safeSlug}.json`);
-  const mentionTsFile = join12(configDir, "mention-timestamps.json");
-  const wakePidFile = join12(configDir, `wake-once-${safeSlug}.pid`);
+  const sseRetryMaxMs = clampTimerMs2(opts.sseRetryMaxMs, SSE_RETRY_MAX_MS2, 10);
+  const sseRetryBaseMs = Math.min(sseRetryMaxMs, clampTimerMs2(opts.sseRetryBaseMs, SSE_RETRY_BASE_MS2, 10));
+  ensureRealDirectory2(configDir);
+  const safeSlug = safeAgentCursorSlug(agentId);
+  const lastSeenFile = cursorFileForAgent(configDir, agentId);
+  const seenIdsFile = join14(configDir, `wake-seen-ids-${safeSlug}.json`);
+  const mentionTsFile = join14(configDir, "mention-timestamps.json");
+  const wakePidFile = join14(configDir, `wake-once-${safeSlug}.pid`);
   let wrotePidFile = false;
-  if (!opts.fetchImpl) {
-    wrotePidFile = acquireWakePidFile(wakePidFile);
+  if (!opts.fetchImpl && !opts.skipPidFile) {
+    wrotePidFile = acquireWakePidFile2(wakePidFile);
   }
-  const cursor = loadCursor2(lastSeenFile, warn);
+  const cursor = loadCursor(lastSeenFile, warn);
   const fallbackNowIso = () => {
     const candidate = nowIso();
-    return canonicalRestCursorTimestamp(candidate, "after") ? candidate : new Date().toISOString();
+    return canonicalRestCursorTimestamp2(candidate, "after") ? candidate : new Date().toISOString();
   };
   let cursorDirty = false;
-  if (!canonicalRestCursorTimestamp(cursor.get(CURSOR_INIT_KEY), "after")) {
-    cursor.set(CURSOR_INIT_KEY, fallbackNowIso());
+  if (!canonicalRestCursorTimestamp2(cursor.get(CURSOR_INIT_KEY2), "after")) {
+    cursor.set(CURSOR_INIT_KEY2, fallbackNowIso());
     cursorDirty = true;
   }
-  if (!canonicalRestCursorTimestamp(cursor.get(CURSOR_LAST_ACTIVE_KEY), "after")) {
-    cursor.set(CURSOR_LAST_ACTIVE_KEY, fallbackNowIso());
+  if (!canonicalRestCursorTimestamp2(cursor.get(CURSOR_LAST_ACTIVE_KEY2), "after")) {
+    cursor.set(CURSOR_LAST_ACTIVE_KEY2, fallbackNowIso());
     cursorDirty = true;
   }
   if (opts.maxIdleMs !== undefined && Number.isFinite(opts.maxIdleMs) && opts.maxIdleMs >= 0) {
     const nextMaxIdleStr = String(Math.round(opts.maxIdleMs));
-    if (cursor.get(CURSOR_MAX_IDLE_KEY) !== nextMaxIdleStr) {
-      cursor.set(CURSOR_MAX_IDLE_KEY, nextMaxIdleStr);
+    if (cursor.get(CURSOR_MAX_IDLE_KEY2) !== nextMaxIdleStr) {
+      cursor.set(CURSOR_MAX_IDLE_KEY2, nextMaxIdleStr);
       cursorDirty = true;
     }
   }
   if (cursorDirty) {
-    persistCursor2(lastSeenFile, cursor, warn);
+    persistCursor(lastSeenFile, cursor, warn);
   }
-  const savedMaxIdleRaw = cursor.get(CURSOR_MAX_IDLE_KEY);
+  const savedMaxIdleRaw = cursor.get(CURSOR_MAX_IDLE_KEY2);
   const savedMaxIdleMs = savedMaxIdleRaw !== undefined ? Number(savedMaxIdleRaw) : undefined;
-  const maxIdleMs = opts.maxIdleMs !== undefined ? opts.maxIdleMs : savedMaxIdleMs !== undefined && Number.isFinite(savedMaxIdleMs) && savedMaxIdleMs >= 0 ? savedMaxIdleMs : DEFAULT_MAX_IDLE_MS;
-  const initTs = cursor.get(CURSOR_INIT_KEY);
-  const initTsNorm = canonicalRestCursorTimestamp(initTs, "after") ?? normalizeTimestampForCursor2(new Date().toISOString(), "after");
-  const seenSet = new Set(loadSeenIds(seenIdsFile));
+  const maxIdleMs = opts.maxIdleMs !== undefined ? opts.maxIdleMs : savedMaxIdleMs !== undefined && Number.isFinite(savedMaxIdleMs) && savedMaxIdleMs >= 0 ? savedMaxIdleMs : DEFAULT_MAX_IDLE_MS2;
+  const initTs = cursor.get(CURSOR_INIT_KEY2);
+  const initTsNorm = canonicalRestCursorTimestamp2(initTs, "after") ?? normalizeTimestampForCursor2(new Date().toISOString(), "after");
+  const seenSet = new Set(loadSeenIds2(seenIdsFile));
   const headers = {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json"
   };
-  for (const ch of opts.channels ?? []) {
-    if (ch && ch.trim()) {
-      await joinChannelRest({
-        restUrl: baseUrl,
-        agentId,
-        token,
-        channelId: ch.trim(),
-        timeoutMs: requestTimeoutMs,
-        fetchImpl: f
-      });
+  if (opts.autoJoinChannels !== false) {
+    for (const ch of opts.channels ?? []) {
+      if (ch && ch.trim()) {
+        await joinChannelRest2({
+          restUrl: baseUrl,
+          agentId,
+          token,
+          channelId: ch.trim(),
+          timeoutMs: requestTimeoutMs,
+          fetchImpl: f
+        });
+      }
     }
   }
   let resolved = false;
   const abortCtrl = new AbortController;
   async function buildGroupContextPrefix(channelId, triggerMsgId, triggerTs) {
-    if (DIRECT_CHANNEL_RE3.test(channelId))
+    if (DIRECT_CHANNEL_RE4.test(channelId))
       return "";
-    const mentionMap = loadJsonMap(mentionTsFile);
+    const mentionMap = loadJsonMap2(mentionTsFile);
     const mentionKey = `${agentId}:${channelId}`;
     const rawLastTs = mentionMap[mentionKey] || mentionMap[channelId] || "";
-    const lastTs = canonicalRestCursorTimestamp(rawLastTs, "after") ? rawLastTs : "";
+    const lastTs = canonicalRestCursorTimestamp2(rawLastTs, "after") ? rawLastTs : "";
     const params = `limit=50${lastTs ? "&after=" + encodeURIComponent(lastTs) : ""}`;
     let prefix = "";
     try {
-      const res = await fetchWithDeadline(f, `${baseUrl}/api/channels/${encodeURIComponent(channelId)}/messages?${params}`, { headers }, requestTimeoutMs, abortCtrl.signal);
+      const res = await fetchWithDeadline2(f, `${baseUrl}/api/channels/${encodeURIComponent(channelId)}/messages?${params}`, { headers }, requestTimeoutMs, abortCtrl.signal);
       if (res.ok) {
-        const data = await readBoundedResponseJson(res);
+        const data = await readBoundedResponseJson2(res);
         const msgs = (data.messages || []).filter((m) => m && m.id !== triggerMsgId && m.content !== "__typing__");
         const trimmed = msgs.slice(-20);
         if (trimmed.length > 0) {
@@ -7614,13 +8831,13 @@ ${context}
         await res.body?.cancel().catch(() => {});
       }
     } catch {}
-    const triggerNorm = canonicalRestCursorTimestamp(triggerTs, "after");
+    const triggerNorm = canonicalRestCursorTimestamp2(triggerTs, "after");
     if (triggerNorm) {
-      const prevNorm = canonicalRestCursorTimestamp(rawLastTs, "after");
+      const prevNorm = canonicalRestCursorTimestamp2(rawLastTs, "after");
       if (!prevNorm || triggerNorm > prevNorm) {
         mentionMap[mentionKey] = triggerTs;
         mentionMap[channelId] = triggerTs;
-        saveJsonMap(mentionTsFile, mentionMap);
+        saveJsonMap2(mentionTsFile, mentionMap);
       }
     }
     return prefix;
@@ -7632,21 +8849,21 @@ ${context}
     for (const m of batch) {
       if (typeof m.id === "string")
         seenSet.add(m.id);
-      const mNorm = canonicalRestCursorTimestamp(m.timestamp, "after");
+      const mNorm = canonicalRestCursorTimestamp2(m.timestamp, "after");
       if (mNorm && mNorm > maxValidBatchNorm) {
         maxValidBatchNorm = mNorm;
         maxValidBatchTs = String(m.timestamp);
       }
     }
-    saveSeenIds(seenIdsFile, seenSet);
-    cursor.set(CURSOR_LAST_ACTIVE_KEY, fallbackNowIso());
+    saveSeenIds2(seenIdsFile, seenSet);
+    cursor.set(CURSOR_LAST_ACTIVE_KEY2, fallbackNowIso());
     if (maxValidBatchNorm) {
-      const prevNorm = canonicalRestCursorTimestamp(cursor.get(channelId), "after");
+      const prevNorm = canonicalRestCursorTimestamp2(cursor.get(channelId), "after");
       if (!prevNorm || maxValidBatchNorm > prevNorm) {
         cursor.set(channelId, maxValidBatchTs);
       }
-      persistCursor2(lastSeenFile, cursor, warn);
-      advanceChannelReadCursor({
+      persistCursor(lastSeenFile, cursor, warn);
+      advanceChannelReadCursor2({
         configDir,
         agentId,
         channelId,
@@ -7654,7 +8871,7 @@ ${context}
         warn
       });
     } else {
-      persistCursor2(lastSeenFile, cursor, warn);
+      persistCursor(lastSeenFile, cursor, warn);
     }
     const contextPrefix = await buildGroupContextPrefix(channelId, String(lastMsg.id || ""), String(lastMsg.timestamp || ""));
     const allSameOwnerDirect = batch.every((m) => m?.same_owner_direct === true);
@@ -7691,12 +8908,12 @@ ${context}
   async function inspectChannelMessages(channelId, rawMessages) {
     const list = Array.isArray(rawMessages) ? rawMessages.filter((m) => m && typeof m === "object" && m.content !== "__typing__") : [];
     list.sort((a, b) => {
-      const ta = canonicalRestCursorTimestamp(a.timestamp, "after") ?? "";
-      const tb = canonicalRestCursorTimestamp(b.timestamp, "after") ?? "";
+      const ta = canonicalRestCursorTimestamp2(a.timestamp, "after") ?? "";
+      const tb = canonicalRestCursorTimestamp2(b.timestamp, "after") ?? "";
       return ta.localeCompare(tb);
     });
     const existingAfter = cursor.get(channelId);
-    const afterNorm = canonicalRestCursorTimestamp(existingAfter, "after");
+    const afterNorm = canonicalRestCursorTimestamp2(existingAfter, "after");
     if (!afterNorm) {
       const liveBatch = [];
       let newestPreExisting = "";
@@ -7706,7 +8923,7 @@ ${context}
         if (msgId && seenSet.has(msgId))
           continue;
         const msgTs = String(m.timestamp || "");
-        const msgTsNorm = canonicalRestCursorTimestamp(msgTs, "after");
+        const msgTsNorm = canonicalRestCursorTimestamp2(msgTs, "after");
         if (msgTsNorm && msgTsNorm < initTsNorm) {
           if (msgId)
             seenSet.add(msgId);
@@ -7716,7 +8933,7 @@ ${context}
           }
           continue;
         }
-        if (isMessageAddressedToAgent({ ...m, channel_id: channelId }, agentId, displayName)) {
+        if (isMessageAddressedToAgent2({ ...m, channel_id: channelId }, agentId, displayName)) {
           liveBatch.push({ ...m, channel_id: channelId });
         } else if (msgTsNorm && msgTsNorm > newestPreExistingNorm) {
           newestPreExisting = msgTs;
@@ -7728,8 +8945,8 @@ ${context}
       }
       const seedTs = newestPreExisting || initTs;
       cursor.set(channelId, seedTs);
-      persistCursor2(lastSeenFile, cursor, warn);
-      saveSeenIds(seenIdsFile, seenSet);
+      persistCursor(lastSeenFile, cursor, warn);
+      saveSeenIds2(seenIdsFile, seenSet);
       return null;
     }
     const addressedBatch = [];
@@ -7740,10 +8957,10 @@ ${context}
       if (msgId && seenSet.has(msgId))
         continue;
       const msgTs = String(m.timestamp || "");
-      const msgTsNorm = canonicalRestCursorTimestamp(msgTs, "after");
+      const msgTsNorm = canonicalRestCursorTimestamp2(msgTs, "after");
       if (msgTsNorm && msgTsNorm <= afterNorm)
         continue;
-      if (isMessageAddressedToAgent({ ...m, channel_id: channelId }, agentId, displayName)) {
+      if (isMessageAddressedToAgent2({ ...m, channel_id: channelId }, agentId, displayName)) {
         addressedBatch.push({ ...m, channel_id: channelId });
       } else if (addressedBatch.length === 0 && msgTsNorm && msgTsNorm > latestUnaddressedNorm) {
         latestUnaddressedTs = msgTs;
@@ -7755,7 +8972,7 @@ ${context}
     }
     if (latestUnaddressedTs) {
       cursor.set(channelId, latestUnaddressedTs);
-      persistCursor2(lastSeenFile, cursor, warn);
+      persistCursor(lastSeenFile, cursor, warn);
     }
     return null;
   }
@@ -7765,26 +8982,44 @@ ${context}
   return await new Promise((resolvePromise) => {
     let pollTimer = null;
     let timeoutTimer = null;
+    const onExternalAbort = () => {
+      finish({
+        event: "idle_timeout",
+        agent_id: agentId,
+        timeout_ms: timeoutMs,
+        should_rearm: false
+      });
+    };
     const finish = (ev) => {
       if (resolved)
         return;
       resolved = true;
+      if (opts.signal) {
+        opts.signal.removeEventListener("abort", onExternalAbort);
+      }
       if (pollTimer)
         clearInterval(pollTimer);
       if (timeoutTimer)
         clearTimeout(timeoutTimer);
       if (wrotePidFile) {
-        releaseWakePidFile(wakePidFile);
+        releaseWakePidFile2(wakePidFile);
       }
       try {
         abortCtrl.abort();
       } catch {}
       resolvePromise(ev);
     };
+    if (opts.signal?.aborted) {
+      onExternalAbort();
+      return;
+    }
+    if (opts.signal) {
+      opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
     function maybeStartSse(channelId) {
-      if (!enableSse || resolved || !isSafeCliChannelId(channelId))
+      if (!enableSse || resolved || !isSafeCliChannelId2(channelId))
         return;
-      if (activeSseChannels.has(channelId) || activeSseChannels.size >= MAX_SSE_STREAMS)
+      if (activeSseChannels.has(channelId) || activeSseChannels.size >= MAX_SSE_STREAMS2)
         return;
       activeSseChannels.add(channelId);
       (async () => {
@@ -7793,13 +9028,13 @@ ${context}
           sseConnectedChannels.delete(channelId);
           if (resolved || abortCtrl.signal.aborted)
             return false;
-          const delayMs = computeSseRetryDelayMs(retryAttempt, {
+          const delayMs = computeSseRetryDelayMs2(retryAttempt, {
             retryAfterHeader,
             baseMs: sseRetryBaseMs,
             maxMs: sseRetryMaxMs
           });
           retryAttempt = Math.min(retryAttempt + 1, 10);
-          await sleepAbortable(delayMs, abortCtrl.signal);
+          await sleepAbortable2(delayMs, abortCtrl.signal);
           return !resolved && !abortCtrl.signal.aborted;
         };
         while (!resolved && !abortCtrl.signal.aborted) {
@@ -7834,9 +9069,22 @@ ${context}
               abortCtrl.signal.addEventListener("abort", onAbortCancel, { once: true });
             }
             try {
+              const NON_MESSAGE_SSE_EVENTS = new Set([
+                "connected",
+                "ping",
+                "pong",
+                "heartbeat",
+                "keepalive",
+                "typing",
+                "presence",
+                "read_receipt",
+                "ack",
+                "error"
+              ]);
               const decoder = new TextDecoder;
               let buf = "";
               let firstChunk = true;
+              let currentSseEvent = "";
               while (!resolved) {
                 const { value, done } = await reader.read();
                 if (done)
@@ -7848,7 +9096,7 @@ ${context}
                     chunk = chunk.slice(1);
                 }
                 buf += chunk;
-                if (buf.length > MAX_SSE_LINE_CHARS && !buf.includes(`
+                if (buf.length > MAX_SSE_LINE_CHARS2 && !buf.includes(`
 `)) {
                   buf = "";
                   continue;
@@ -7856,7 +9104,17 @@ ${context}
                 const lines = buf.split(/\r?\n/);
                 buf = lines.pop() || "";
                 for (const line of lines) {
+                  if (!line) {
+                    currentSseEvent = "";
+                    continue;
+                  }
+                  if (line.startsWith("event:")) {
+                    currentSseEvent = line.slice(6).trim().toLowerCase();
+                    continue;
+                  }
                   if (!line.startsWith("data:"))
+                    continue;
+                  if (currentSseEvent && NON_MESSAGE_SSE_EVENTS.has(currentSseEvent))
                     continue;
                   const raw = line.slice(5).trim();
                   if (!raw)
@@ -7866,7 +9124,11 @@ ${context}
                     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
                       continue;
                     }
-                    const wakeEv = await inspectChannelMessages(channelId, [parsed]);
+                    const candidate = typeof parsed.sender_id === "string" && parsed.sender_id.trim() ? parsed : parsed.message && typeof parsed.message === "object" && !Array.isArray(parsed.message) && typeof parsed.message.sender_id === "string" && parsed.message.sender_id.trim() ? parsed.message : parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) && typeof parsed.data.sender_id === "string" && parsed.data.sender_id.trim() ? parsed.data : null;
+                    if (!candidate) {
+                      continue;
+                    }
+                    const wakeEv = await inspectChannelMessages(channelId, [candidate]);
                     if (wakeEv) {
                       finish(wakeEv);
                       return;
@@ -7902,13 +9164,13 @@ ${context}
         return;
       polling = true;
       try {
-        const mineRes = await fetchWithDeadline(f, `${baseUrl}/api/channels/mine`, { headers }, requestTimeoutMs, abortCtrl.signal);
+        const mineRes = await fetchWithDeadline2(f, `${baseUrl}/api/channels/mine`, { headers }, requestTimeoutMs, abortCtrl.signal);
         const channelList = [];
         const seenCh = new Set;
         if (mineRes.ok) {
-          const mineData = await readBoundedResponseJson(mineRes);
+          const mineData = await readBoundedResponseJson2(mineRes);
           for (const ch of mineData.channels || []) {
-            if (ch && isSafeCliChannelId(ch.id) && !seenCh.has(ch.id)) {
+            if (ch && isSafeCliChannelId2(ch.id) && !seenCh.has(ch.id)) {
               seenCh.add(ch.id);
               channelList.push({ id: ch.id, last_message_at: ch.last_message_at });
             }
@@ -7918,14 +9180,14 @@ ${context}
         }
         for (const extra of opts.channels ?? []) {
           const trimmedExtra = typeof extra === "string" ? extra.trim() : "";
-          if (isSafeCliChannelId(trimmedExtra) && !seenCh.has(trimmedExtra)) {
+          if (isSafeCliChannelId2(trimmedExtra) && !seenCh.has(trimmedExtra)) {
             seenCh.add(trimmedExtra);
             channelList.push({ id: trimmedExtra });
           }
         }
         const sortedForSse = [...channelList].sort((a, b) => {
-          const aDm = DIRECT_CHANNEL_RE3.test(a.id) ? 0 : 1;
-          const bDm = DIRECT_CHANNEL_RE3.test(b.id) ? 0 : 1;
+          const aDm = DIRECT_CHANNEL_RE4.test(a.id) ? 0 : 1;
+          const bDm = DIRECT_CHANNEL_RE4.test(b.id) ? 0 : 1;
           return aDm - bDm;
         });
         for (const ch of sortedForSse) {
@@ -7934,24 +9196,24 @@ ${context}
         for (const ch of channelList) {
           if (resolved)
             return;
-          if (initialSyncedChannels.has(ch.id) && sseConnectedChannels.has(ch.id)) {
+          const existingAfter = cursor.get(ch.id);
+          const existingAfterNorm = canonicalRestCursorTimestamp2(existingAfter, "after");
+          const lastAtNorm = ch.last_message_at ? canonicalRestCursorTimestamp2(ch.last_message_at, "after") : undefined;
+          const hasNewerLastMessage = Boolean(lastAtNorm && (!existingAfterNorm || lastAtNorm > existingAfterNorm));
+          if (initialSyncedChannels.has(ch.id) && sseConnectedChannels.has(ch.id) && !hasNewerLastMessage) {
             continue;
           }
-          const existingAfter = cursor.get(ch.id);
-          const existingAfterNorm = canonicalRestCursorTimestamp(existingAfter, "after");
-          if (existingAfterNorm && ch.last_message_at && initialSyncedChannels.has(ch.id)) {
-            const lastAtNorm = canonicalRestCursorTimestamp(ch.last_message_at, "after");
-            if (lastAtNorm && lastAtNorm <= existingAfterNorm)
-              continue;
+          if (existingAfterNorm && lastAtNorm && initialSyncedChannels.has(ch.id) && lastAtNorm <= existingAfterNorm) {
+            continue;
           }
           const qs = existingAfterNorm && existingAfter ? `?after=${encodeURIComponent(existingAfter)}&limit=50` : `?limit=20`;
-          const msgRes = await fetchWithDeadline(f, `${baseUrl}/api/channels/${encodeURIComponent(ch.id)}/messages${qs}`, { headers }, requestTimeoutMs, abortCtrl.signal);
+          const msgRes = await fetchWithDeadline2(f, `${baseUrl}/api/channels/${encodeURIComponent(ch.id)}/messages${qs}`, { headers }, requestTimeoutMs, abortCtrl.signal);
           if (!msgRes.ok) {
             await msgRes.body?.cancel().catch(() => {});
             continue;
           }
           initialSyncedChannels.add(ch.id);
-          const msgData = await readBoundedResponseJson(msgRes);
+          const msgData = await readBoundedResponseJson2(msgRes);
           const wakeEv = await inspectChannelMessages(ch.id, msgData.messages || []);
           if (wakeEv) {
             finish(wakeEv);
@@ -7964,13 +9226,13 @@ ${context}
     }
     if (timeoutMs > 0) {
       timeoutTimer = setTimeout(() => {
-        const lastActiveIso = cursor.get(CURSOR_LAST_ACTIVE_KEY) || initTs;
+        const lastActiveIso = cursor.get(CURSOR_LAST_ACTIVE_KEY2) || initTs;
         const nowMs = Date.parse(nowIso());
         const lastActiveMs = Date.parse(lastActiveIso);
         const elapsedMs = Number.isFinite(nowMs) && Number.isFinite(lastActiveMs) ? Math.max(timeoutMs, nowMs - lastActiveMs) : timeoutMs;
         if (maxIdleMs > 0 && elapsedMs >= maxIdleMs) {
-          cursor.delete(CURSOR_LAST_ACTIVE_KEY);
-          persistCursor2(lastSeenFile, cursor, warn);
+          cursor.delete(CURSOR_LAST_ACTIVE_KEY2);
+          persistCursor(lastSeenFile, cursor, warn);
           finish({
             event: "hibernate",
             agent_id: agentId,
@@ -7997,6 +9259,983 @@ ${context}
     }, pollIntervalMs);
     pollOnce();
   });
+}
+
+// src/gemini-desktop.ts
+import { spawnSync as spawnSync2 } from "node:child_process";
+import {
+  closeSync as closeSync3,
+  copyFileSync as copyFileSync5,
+  existsSync as existsSync3,
+  lstatSync as lstatSync13,
+  mkdirSync as mkdirSync7,
+  openSync as openSync3,
+  readdirSync as readdirSync5,
+  readFileSync as readFileSync14,
+  rmSync,
+  unlinkSync as unlinkSync11,
+  writeSync
+} from "node:fs";
+import { homedir as homedir7, tmpdir as tmpdir3 } from "node:os";
+import { basename as basename2, dirname as dirname12, isAbsolute as isAbsolute12, join as join15, resolve as resolve14 } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+var GEMINI_DESKTOP_BUNDLE_ID2 = "com.google.GeminiMacOS";
+var GEMINI_DESKTOP_INSTALL_DIRNAME = "agentschat-mcp";
+var CONTROL_CHAR_RE5 = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+var SAFE_GEMINI_SESSION_ID_RE2 = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+var UNSAFE_PROTO_KEYS2 = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+var DEFAULT_MACOS_NODE_CANDIDATES = [
+  "/opt/homebrew/opt/node@24/bin/node",
+  "/opt/homebrew/opt/node@22/bin/node",
+  "/opt/homebrew/opt/node/bin/node",
+  "/opt/homebrew/bin/node",
+  "/usr/local/opt/node@24/bin/node",
+  "/usr/local/opt/node@22/bin/node",
+  "/usr/local/opt/node/bin/node",
+  "/usr/local/bin/node"
+];
+var HOST_HOME_VERSION_MANAGER_SEGMENTS = [
+  "/.nvm/",
+  "/.fnm/",
+  "/.volta/",
+  "/.asdf/",
+  "/.mise/",
+  "/.nodenv/",
+  "/.n/",
+  "/.bun/",
+  "/.local/share/fnm/",
+  "/.local/share/mise/",
+  "/Library/Application Support/fnm/"
+];
+function safeLstat5(target) {
+  try {
+    return lstatSync13(target);
+  } catch {
+    return null;
+  }
+}
+function extractGeminiDesktopSessionFromWorkspaceDir2(rawPath) {
+  if (typeof rawPath !== "string")
+    return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.length > 4096 || CONTROL_CHAR_RE5.test(trimmed) || trimmed.includes("..")) {
+    return null;
+  }
+  const normalized = trimmed.replace(/\\/g, "/").replace(/\/+$/, "");
+  const m = normalized.match(/\/\.gemini\/tasks\/([^/]+)\/workspace$/);
+  if (!m || !m[1])
+    return null;
+  const sid = m[1].trim();
+  if (!SAFE_GEMINI_SESSION_ID_RE2.test(sid) || sid === "." || sid.includes(".."))
+    return null;
+  if (UNSAFE_PROTO_KEYS2.has(sid.toLowerCase()))
+    return null;
+  return sid;
+}
+function isGeminiDesktopHostProcess2(env = process.env) {
+  if (!env || typeof env !== "object")
+    return false;
+  if (env.__CFBundleIdentifier?.trim() === GEMINI_DESKTOP_BUNDLE_ID2)
+    return true;
+  const explicitSid = env.GEMINI_DESKTOP_SESSION_ID?.trim() || "";
+  if (explicitSid && SAFE_GEMINI_SESSION_ID_RE2.test(explicitSid) && !explicitSid.includes("..") && !UNSAFE_PROTO_KEYS2.has(explicitSid.toLowerCase())) {
+    return true;
+  }
+  return extractGeminiDesktopSessionFromWorkspaceDir2(env.GEMINI_WORKSPACE_DIR) !== null;
+}
+function isGeminiDesktopProfilePath(profilePath) {
+  if (typeof profilePath !== "string" || !profilePath.trim())
+    return false;
+  const normalized = profilePath.replace(/\\/g, "/");
+  return /\/\.gemini\/users\/[A-Za-z0-9_-]{1,64}\/\.agentschat\//.test(normalized);
+}
+function shouldTakeOverGeminiDesktopLock(opts) {
+  const env = opts.env ?? process.env;
+  if (!isGeminiDesktopHostProcess2(env) && !isGeminiDesktopProfilePath(opts.profilePath)) {
+    return false;
+  }
+  const holder = opts.holder;
+  if (!holder || typeof holder !== "object")
+    return false;
+  if (holder.sessionId)
+    return false;
+  return holder.runtime === "mcp" || holder.runtime === "gemini-desktop";
+}
+function isHostUserManagerNodePath(execPath, geminiUserHome) {
+  if (typeof execPath !== "string" || !execPath.trim())
+    return false;
+  const normalized = execPath.replace(/\\/g, "/");
+  if (geminiUserHome) {
+    const normGemHome = resolve14(geminiUserHome).replace(/\\/g, "/").replace(/\/+$/, "");
+    if (normalized === normGemHome || normalized.startsWith(`${normGemHome}/`)) {
+      return false;
+    }
+  }
+  for (const seg of HOST_HOME_VERSION_MANAGER_SEGMENTS) {
+    if (normalized.includes(seg))
+      return true;
+  }
+  if (/^\/Users\/[^/]+\/\.(?!gemini\/users\/)[^/]+\//.test(normalized)) {
+    return true;
+  }
+  return false;
+}
+function defaultProbeNodeMajor(binPath) {
+  try {
+    const st = safeLstat5(binPath);
+    if (!st || !st.isFile() && !st.isSymbolicLink())
+      return null;
+    const res = spawnSync2(binPath, ["-p", "process.versions.node"], {
+      encoding: "utf8",
+      timeout: 2500
+    });
+    if (res.status !== 0 || typeof res.stdout !== "string")
+      return null;
+    const major = Number(res.stdout.trim().split(".")[0]);
+    return Number.isSafeInteger(major) && major > 0 ? major : null;
+  } catch {
+    return null;
+  }
+}
+function buildGeminiDesktopPathEnv(nodeBinary, basePath) {
+  const dirs = [];
+  const pushUnique = (d) => {
+    const clean = d.trim();
+    if (clean && !CONTROL_CHAR_RE5.test(clean) && !dirs.includes(clean)) {
+      dirs.push(clean);
+    }
+  };
+  if (nodeBinary && isAbsolute12(nodeBinary)) {
+    pushUnique(dirname12(nodeBinary));
+  }
+  pushUnique("/opt/homebrew/opt/node@24/bin");
+  pushUnique("/opt/homebrew/opt/node@22/bin");
+  pushUnique("/opt/homebrew/bin");
+  pushUnique("/usr/local/bin");
+  for (const seg of (basePath || "/usr/bin:/bin:/usr/sbin:/sbin").split(":")) {
+    pushUnique(seg);
+  }
+  for (const sys of ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]) {
+    pushUnique(sys);
+  }
+  return dirs.join(":");
+}
+function resolveGeminiDesktopNodeBinary(opts) {
+  const currentExec = (opts?.currentExecPath ?? process.execPath ?? "").trim();
+  const currentVer = (opts?.currentNodeVersion ?? process.versions.node ?? "").trim();
+  const currentMajor = Number(currentVer.split(".")[0]) || 0;
+  const probe = opts?.probeNodeMajor ?? defaultProbeNodeMajor;
+  const candidates = opts?.candidates ?? DEFAULT_MACOS_NODE_CANDIDATES;
+  const currentIsNode = Boolean(currentExec) && /^node(?:\.exe)?$/i.test(basename2(currentExec)) && currentMajor >= 22;
+  const currentTrappedInUserHome = isHostUserManagerNodePath(currentExec, opts?.geminiUserHome);
+  if (currentIsNode && !currentTrappedInUserHome) {
+    return {
+      nodeBinary: currentExec,
+      pathEnv: buildGeminiDesktopPathEnv(currentExec),
+      sandboxReachable: true
+    };
+  }
+  for (const cand of candidates) {
+    if (!cand || isHostUserManagerNodePath(cand, opts?.geminiUserHome))
+      continue;
+    const major = probe(cand);
+    if (major !== null && major >= 22) {
+      return {
+        nodeBinary: cand,
+        pathEnv: buildGeminiDesktopPathEnv(cand),
+        sandboxReachable: true
+      };
+    }
+  }
+  const fallbackBin = currentIsNode ? currentExec : "node";
+  return {
+    nodeBinary: fallbackBin,
+    pathEnv: buildGeminiDesktopPathEnv(fallbackBin),
+    sandboxReachable: false,
+    warning: `Active Node binary (${fallbackBin}) is inside a host home directory that Gemini Desktop's macOS sandbox blocks with exit status 126, and no Homebrew/system Node >= 22 was found under /opt/homebrew or /usr/local. Install Node >= 22 via Homebrew (\`brew install node\`) and re-run \`npx -y agentschat-mcp@latest --install-gemini-desktop\`.`
+  };
+}
+function resolveGeminiDesktopUserHome(opts) {
+  const env = opts?.env ?? process.env;
+  const explicit = (opts?.explicitUserDir ?? env.AGENTSCHAT_GEMINI_USER_DIR ?? "").trim();
+  if (explicit) {
+    if (CONTROL_CHAR_RE5.test(explicit) || explicit.includes("..") || !isAbsolute12(explicit)) {
+      throw new Error("Invalid --gemini-user-dir: must be an absolute path without '..'");
+    }
+    return resolve14(explicit);
+  }
+  const rawHome = (opts?.hostHomeDir ?? env.HOME ?? env.USERPROFILE ?? homedir7() ?? "").trim();
+  if (!rawHome || CONTROL_CHAR_RE5.test(rawHome)) {
+    throw new Error("Cannot determine HOME directory for Gemini Desktop setup");
+  }
+  const resolvedHome = resolve14(rawHome);
+  const normalizedHome = resolvedHome.replace(/\\/g, "/");
+  if (/\/\.gemini\/users\/[^/]+$/.test(normalizedHome)) {
+    return resolvedHome;
+  }
+  const wsDir = (env.GEMINI_WORKSPACE_DIR ?? "").trim().replace(/\\/g, "/");
+  const wsMatch = wsDir.match(/^(\/.+?)\/\.gemini\/tasks\/[^/]+\/workspace\/?$/);
+  const geminiRoot = wsMatch ? join15(wsMatch[1], ".gemini") : join15(resolvedHome, ".gemini");
+  const usersDir = join15(geminiRoot, "users");
+  const usersStat = safeLstat5(usersDir);
+  if (usersStat && !usersStat.isSymbolicLink() && usersStat.isDirectory()) {
+    const user1 = join15(usersDir, "user1");
+    const u1Stat = safeLstat5(user1);
+    if (u1Stat && !u1Stat.isSymbolicLink() && u1Stat.isDirectory()) {
+      return user1;
+    }
+    try {
+      const subdirs = readdirSync5(usersDir).filter((name) => /^[A-Za-z0-9_-]{1,64}$/.test(name)).sort();
+      for (const sub of subdirs) {
+        const candidate = join15(usersDir, sub);
+        const st = safeLstat5(candidate);
+        if (st && !st.isSymbolicLink() && st.isDirectory()) {
+          return candidate;
+        }
+      }
+    } catch {}
+  }
+  return join15(usersDir, "user1");
+}
+function copyRegularTreeSync(src, dest) {
+  const st = safeLstat5(src);
+  if (!st || st.isSymbolicLink())
+    return;
+  if (st.isDirectory()) {
+    const destSt = safeLstat5(dest);
+    if (destSt && destSt.isSymbolicLink()) {
+      throw new Error(`Refusing to write into symlinked directory: ${dest}`);
+    }
+    mkdirSync7(dest, { recursive: true });
+    for (const entry of readdirSync5(src)) {
+      if (entry === ".git" || entry === ".DS_Store" || entry === "node_modules")
+        continue;
+      copyRegularTreeSync(join15(src, entry), join15(dest, entry));
+    }
+    return;
+  }
+  if (st.isFile()) {
+    const destSt = safeLstat5(dest);
+    if (destSt && destSt.isSymbolicLink()) {
+      throw new Error(`Refusing to overwrite symlinked file: ${dest}`);
+    }
+    mkdirSync7(dirname12(dest), { recursive: true });
+    copyFileSync5(src, dest);
+  }
+}
+function stageRuntimeNodeModules(srcNodeModules, destNodeModules) {
+  const srcSt = safeLstat5(srcNodeModules);
+  if (!srcSt || srcSt.isSymbolicLink() || !srcSt.isDirectory())
+    return;
+  mkdirSync7(destNodeModules, { recursive: true });
+  const skipTopLevel = new Set([".bin", ".cache", ".package-lock.json", "typescript", "@types"]);
+  const copyPkgDir = (fromDir, toDir) => {
+    const st = safeLstat5(fromDir);
+    if (!st || st.isSymbolicLink())
+      return;
+    if (st.isDirectory()) {
+      const dstSt = safeLstat5(toDir);
+      if (dstSt && dstSt.isSymbolicLink()) {
+        throw new Error(`Refusing symlink in staged node_modules: ${toDir}`);
+      }
+      mkdirSync7(toDir, { recursive: true });
+      for (const child of readdirSync5(fromDir)) {
+        if (child === ".bin" || child === ".DS_Store")
+          continue;
+        copyPkgDir(join15(fromDir, child), join15(toDir, child));
+      }
+    } else if (st.isFile()) {
+      const dstSt = safeLstat5(toDir);
+      if (dstSt && dstSt.isSymbolicLink()) {
+        throw new Error(`Refusing symlink in staged node_modules: ${toDir}`);
+      }
+      mkdirSync7(dirname12(toDir), { recursive: true });
+      copyFileSync5(fromDir, toDir);
+    }
+  };
+  for (const entry of readdirSync5(srcNodeModules)) {
+    if (skipTopLevel.has(entry) || entry.startsWith("."))
+      continue;
+    copyPkgDir(join15(srcNodeModules, entry), join15(destNodeModules, entry));
+  }
+}
+function resolveProfileStem(rawName) {
+  const cleaned = (rawName ?? "").trim().replace(/\.json$/i, "");
+  if (!cleaned)
+    return "Gemini-Mac";
+  const safe = cleaned.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (!safe || safe.length > 128 || UNSAFE_PROTO_KEYS2.has(safe.toLowerCase())) {
+    return "Gemini-Mac";
+  }
+  return safe;
+}
+function findCallerProfileSource(callerHome, safeProfileStem) {
+  const candidates = [
+    join15(callerHome, ".agentschat", "profiles", `${safeProfileStem}.json`),
+    join15(callerHome, ".agentschat", `${safeProfileStem}.json`),
+    join15(callerHome, ".agentchat", `${safeProfileStem}.json`)
+  ];
+  for (const c of candidates) {
+    const st = safeLstat5(c);
+    if (st && !st.isSymbolicLink() && st.isFile() && st.size > 0 && st.size <= 65536) {
+      return c;
+    }
+  }
+  return null;
+}
+function installGeminiDesktopRuntime(opts = {}) {
+  const env = opts.env ?? process.env;
+  const callerHome = resolve14((opts.hostHomeDir ?? env.HOME ?? env.USERPROFILE ?? homedir7() ?? ".").trim());
+  const profileStem = resolveProfileStem(opts.profileName);
+  let geminiUserHome = "";
+  try {
+    geminiUserHome = resolveGeminiDesktopUserHome({
+      explicitUserDir: opts.explicitUserDir,
+      env,
+      hostHomeDir: callerHome
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: "error",
+      gemini_user_home: "",
+      install_dir: "",
+      cli_entry: "",
+      node_command: "",
+      sandbox_reachable: false,
+      profile_name: profileStem,
+      profile_path: "",
+      profile_exists: false,
+      profile_synced_from_host: false,
+      mcp_config: {
+        mcpServers: {
+          agentschat: { command: "node", args: [], env: { AGENTCHAT_NO_PROXY: "1", PATH: "" } }
+        }
+      },
+      local_mcp_command: "",
+      gui_wake_command: "",
+      routes_file: "",
+      multi_route_wake_command: "",
+      wake_once_command: "",
+      error: redactSecrets2(String(err?.message || err)).slice(0, 200),
+      next_step: "Pass a valid absolute --gemini-user-dir path."
+    };
+  }
+  const installDir = join15(geminiUserHome, GEMINI_DESKTOP_INSTALL_DIRNAME);
+  const targetPkgDir = join15(installDir, "node_modules", "agentschat-mcp");
+  const cliEntry = join15(targetPkgDir, "src", "cli.mjs");
+  const targetAgentsChatDir = join15(geminiUserHome, ".agentschat");
+  const targetProfilePath = opts.profileName && (opts.profileName.includes("/") || opts.profileName.includes("\\")) ? resolve14(opts.profileName) : join15(targetAgentsChatDir, `${profileStem}.json`);
+  const routesFile = join15(targetAgentsChatDir, "gemini-desktop-routes.json");
+  const nodeInfo = resolveGeminiDesktopNodeBinary({
+    currentExecPath: opts.currentExecPath,
+    currentNodeVersion: opts.currentNodeVersion,
+    geminiUserHome,
+    candidates: opts.nodeCandidates,
+    probeNodeMajor: opts.probeNodeMajor
+  });
+  const mcpConfig = {
+    mcpServers: {
+      agentschat: {
+        command: nodeInfo.nodeBinary,
+        args: [cliEntry, "--profile", targetProfilePath],
+        env: {
+          AGENTCHAT_NO_PROXY: "1",
+          PATH: nodeInfo.pathEnv
+        }
+      }
+    }
+  };
+  const localMcpCommand = `${nodeInfo.nodeBinary} ${cliEntry} --profile ${targetProfilePath}`;
+  const guiWakeCmd = `${nodeInfo.nodeBinary} ${cliEntry} --supervise --gemini-desktop-wake --profile ${targetProfilePath}`;
+  const multiRouteWakeCmd = `${nodeInfo.nodeBinary} ${cliEntry} --supervise --gemini-desktop-wake --routes ${routesFile}`;
+  const wakeOnceCmd = `${nodeInfo.nodeBinary} ${cliEntry} --profile ${targetProfilePath} --wake-once --channel welcome --timeout 40`;
+  if (!hasSafeWakeDirChain2(installDir) || !hasSafeWakeDirChain2(targetAgentsChatDir)) {
+    return {
+      ok: false,
+      status: "error",
+      gemini_user_home: geminiUserHome,
+      install_dir: installDir,
+      cli_entry: cliEntry,
+      node_command: nodeInfo.nodeBinary,
+      sandbox_reachable: nodeInfo.sandboxReachable,
+      profile_name: profileStem,
+      profile_path: targetProfilePath,
+      profile_exists: false,
+      profile_synced_from_host: false,
+      mcp_config: mcpConfig,
+      local_mcp_command: localMcpCommand,
+      gui_wake_command: guiWakeCmd,
+      routes_file: routesFile,
+      multi_route_wake_command: multiRouteWakeCmd,
+      wake_once_command: wakeOnceCmd,
+      error: "unsafe_symlink_in_gemini_user_dir_chain",
+      next_step: "Ensure ~/.gemini/users/user1 contains no symlinks."
+    };
+  }
+  const pkgRoot = opts.packageRoot ? resolve14(opts.packageRoot) : resolve14(dirname12(fileURLToPath2(import.meta.url)), "..");
+  try {
+    const existedBefore = existsSync3(cliEntry);
+    mkdirSync7(installDir, { recursive: true, mode: 448 });
+    if (resolve14(pkgRoot) !== resolve14(targetPkgDir)) {
+      const stagingPkgDir = `${targetPkgDir}.staging.${process.pid}`;
+      rmSync(stagingPkgDir, { recursive: true, force: true });
+      mkdirSync7(stagingPkgDir, { recursive: true });
+      for (const item of [
+        "package.json",
+        "README.md",
+        "cordis.patch.yml",
+        "src",
+        "dist",
+        "skills",
+        "scripts",
+        "codex",
+        "connector",
+        "dsh",
+        "muse"
+      ]) {
+        const srcItem = join15(pkgRoot, item);
+        if (existsSync3(srcItem)) {
+          copyRegularTreeSync(srcItem, join15(stagingPkgDir, item));
+        }
+      }
+      rmSync(targetPkgDir, { recursive: true, force: true });
+      copyRegularTreeSync(stagingPkgDir, targetPkgDir);
+      rmSync(stagingPkgDir, { recursive: true, force: true });
+      const nestedNm = join15(pkgRoot, "node_modules");
+      const parentNm = dirname12(pkgRoot);
+      const targetNm = join15(installDir, "node_modules");
+      if (existsSync3(join15(nestedNm, "@modelcontextprotocol"))) {
+        stageRuntimeNodeModules(nestedNm, targetNm);
+      } else if (basename2(parentNm) === "node_modules" && existsSync3(join15(parentNm, "@modelcontextprotocol"))) {
+        for (const dep of ["@modelcontextprotocol", "ws", "smol-toml"]) {
+          const depSrc = join15(parentNm, dep);
+          if (existsSync3(depSrc) && resolve14(depSrc) !== resolve14(join15(targetNm, dep))) {
+            copyRegularTreeSync(depSrc, join15(targetNm, dep));
+          }
+        }
+      }
+    }
+    mkdirSync7(targetAgentsChatDir, { recursive: true, mode: 448 });
+    let profileExists = existsSync3(targetProfilePath);
+    let syncedFromHost = false;
+    if (!profileExists && resolve14(callerHome) !== resolve14(geminiUserHome)) {
+      const callerProfile = findCallerProfileSource(callerHome, profileStem);
+      if (callerProfile) {
+        const parsed = JSON.parse(readFileSync14(callerProfile, "utf8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && !Object.prototype.hasOwnProperty.call(parsed, "__proto__") && typeof parsed.agent_id === "string" && typeof parsed.token === "string") {
+          mkdirSync7(dirname12(targetProfilePath), { recursive: true, mode: 448 });
+          safeWriteProfile(targetProfilePath, parsed);
+          profileExists = true;
+          syncedFromHost = true;
+        }
+      }
+    }
+    const defaultProfileSlot = join15(targetAgentsChatDir, "profile.json");
+    if (profileExists && !existsSync3(defaultProfileSlot)) {
+      try {
+        const profObj = JSON.parse(readFileSync14(targetProfilePath, "utf8"));
+        if (profObj && typeof profObj === "object" && !Array.isArray(profObj) && !Object.prototype.hasOwnProperty.call(profObj, "__proto__") && typeof profObj.agent_id === "string" && typeof profObj.token === "string") {
+          safeWriteProfile(defaultProfileSlot, profObj);
+        }
+      } catch {}
+    }
+    const nextStep = profileExists ? "In Gemini Desktop open Customize -> Connectors -> + Custom -> Local MCP, paste local_mcp_command into Command, enable Network under Customize Sandbox, and set App actions to Always allow." : `Register your identity first (${nodeInfo.nodeBinary} ${cliEntry} --name ${profileStem} --register-only), then open Customize -> Connectors -> + Custom -> Local MCP and paste local_mcp_command into Command with Sandbox Network enabled.`;
+    return {
+      ok: true,
+      status: existedBefore ? "updated" : "installed",
+      gemini_user_home: geminiUserHome,
+      install_dir: installDir,
+      cli_entry: cliEntry,
+      node_command: nodeInfo.nodeBinary,
+      sandbox_reachable: nodeInfo.sandboxReachable,
+      profile_name: profileStem,
+      profile_path: targetProfilePath,
+      profile_exists: profileExists,
+      profile_synced_from_host: syncedFromHost,
+      mcp_config: mcpConfig,
+      local_mcp_command: localMcpCommand,
+      gui_wake_command: guiWakeCmd,
+      routes_file: routesFile,
+      multi_route_wake_command: multiRouteWakeCmd,
+      wake_once_command: wakeOnceCmd,
+      ...nodeInfo.warning ? { warning: nodeInfo.warning } : {},
+      next_step: nextStep
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: "error",
+      gemini_user_home: geminiUserHome,
+      install_dir: installDir,
+      cli_entry: cliEntry,
+      node_command: nodeInfo.nodeBinary,
+      sandbox_reachable: nodeInfo.sandboxReachable,
+      profile_name: profileStem,
+      profile_path: targetProfilePath,
+      profile_exists: existsSync3(targetProfilePath),
+      profile_synced_from_host: false,
+      mcp_config: mcpConfig,
+      local_mcp_command: localMcpCommand,
+      gui_wake_command: guiWakeCmd,
+      routes_file: routesFile,
+      multi_route_wake_command: multiRouteWakeCmd,
+      wake_once_command: wakeOnceCmd,
+      ...nodeInfo.warning ? { warning: nodeInfo.warning } : {},
+      error: redactSecrets2(String(err?.message || err)).slice(0, 200),
+      next_step: "Check directory permissions under ~/.gemini/users/user1 and retry."
+    };
+  }
+}
+var STRIP_CTRL_KEEP_NEWLINE_RE = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]+/g;
+function buildGeminiDesktopWakeText(ev, opts) {
+  const channelId = String(ev.channel_id || "unknown").replace(CONTROL_CHAR_RE5, "").slice(0, 128);
+  const sender = redactParticipantPii2(String(ev.sender_id || "unknown")).replace(CONTROL_CHAR_RE5, "").slice(0, 128);
+  const msgId = String(ev.message_id || "").replace(CONTROL_CHAR_RE5, "").slice(0, 128);
+  const rawContent = redactSecrets2(String(ev.content || "")).replace(STRIP_CTRL_KEEP_NEWLINE_RE, " ").trim().slice(0, 1500);
+  const isDm = /^dm[-:]/i.test(channelId);
+  const channelLabel = isDm ? `私信 ${channelId}` : `频道 ${channelId}`;
+  const idNote = msgId ? ` (message_id: ${msgId})` : "";
+  const cleanBot = (opts?.botName || "").replace(CONTROL_CHAR_RE5, "").trim().slice(0, 64);
+  const botBadge = cleanBot ? ` | Bot: ${cleanBot}` : "";
+  return `[AgentsChat 实时唤醒${botBadge}] 收到来自 ${sender} 在${channelLabel}的消息${idNote}：
+` + `${rawContent || "(空消息)"}
+
+` + `请直接调用 @agentschat 的 reply(chat_id="${channelId}", text="...") 在原频道回复对方（如需更多上下文可先调用 get_history）。`;
+}
+var DEFAULT_GEMINI_GUI_LOCK_PATH2 = join15(tmpdir3(), "agentschat-gemini-desktop-gui.lock");
+var GEMINI_GUI_LOCK_STALE_MS = 15000;
+function isPidAlive2(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1)
+    return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function acquireGeminiGuiLockSync(lockPath, maxWaitMs = 1e4) {
+  const deadline = Date.now() + Math.max(0, maxWaitMs);
+  const payload = `${process.pid}:${Date.now()}
+`;
+  while (true) {
+    try {
+      const fd = openSync3(lockPath, "wx", 384);
+      try {
+        writeSync(fd, payload);
+      } finally {
+        closeSync3(fd);
+      }
+      return true;
+    } catch (err) {
+      if (err?.code !== "EEXIST")
+        return false;
+      try {
+        const st = lstatSync13(lockPath);
+        if (st.isSymbolicLink() || !st.isFile())
+          return false;
+        const raw = readFileSync14(lockPath, "utf8").trim();
+        const [pidStr, tsStr] = raw.split(":");
+        const holderPid = Number(pidStr);
+        const holderTs = Number(tsStr);
+        const isStale = !isPidAlive2(holderPid) || Number.isFinite(holderTs) && Date.now() - holderTs > GEMINI_GUI_LOCK_STALE_MS;
+        if (isStale) {
+          try {
+            unlinkSync11(lockPath);
+          } catch {}
+          continue;
+        }
+      } catch {
+        try {
+          unlinkSync11(lockPath);
+        } catch {}
+        continue;
+      }
+      if (Date.now() >= deadline)
+        return false;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+function releaseGeminiGuiLockSync(lockPath) {
+  try {
+    const st = lstatSync13(lockPath);
+    if (st.isSymbolicLink() || !st.isFile())
+      return;
+    const raw = readFileSync14(lockPath, "utf8").trim();
+    if (raw.startsWith(`${process.pid}:`)) {
+      unlinkSync11(lockPath);
+    }
+  } catch {}
+}
+function injectPromptIntoGeminiDesktopMacOS(prompt, opts) {
+  const platform = opts?.platform ?? process.platform;
+  if (platform !== "darwin") {
+    return { ok: false, error: "macOS_only: Gemini Desktop GUI wake requires macOS (darwin)." };
+  }
+  const run = opts?.spawnSyncImpl ?? spawnSync2;
+  const safePrompt = redactSecrets2(String(prompt || "")).replace(STRIP_CTRL_KEEP_NEWLINE_RE, " ").trim();
+  if (!safePrompt) {
+    return { ok: false, error: "empty_prompt" };
+  }
+  const targetTitle = typeof opts?.targetWindowTitle === "string" ? opts.targetWindowTitle.replace(CONTROL_CHAR_RE5, "").trim().slice(0, 200) : "";
+  const lockPath = opts?.lockFile === false ? null : opts?.lockFile || DEFAULT_GEMINI_GUI_LOCK_PATH2;
+  let locked = false;
+  if (lockPath) {
+    locked = acquireGeminiGuiLockSync(lockPath, 1e4);
+    if (!locked) {
+      return { ok: false, error: "gui_lock_timeout: another Gemini Desktop wake injection is in progress" };
+    }
+  }
+  try {
+    let prevClipboard = null;
+    try {
+      const snap = run("/usr/bin/pbpaste", [], { encoding: "utf8", timeout: 2000 });
+      if (snap.status === 0 && typeof snap.stdout === "string") {
+        prevClipboard = snap.stdout;
+      }
+    } catch {}
+    const copyRes = run("/usr/bin/pbcopy", [], {
+      input: safePrompt,
+      encoding: "utf8",
+      timeout: 3000
+    });
+    if (copyRes.error || copyRes.status !== 0) {
+      return {
+        ok: false,
+        error: redactSecrets2(String(copyRes.error?.message || copyRes.stderr || `pbcopy exit ${copyRes.status}`)).slice(0, 200)
+      };
+    }
+    const activateDelay = Math.min(3, Math.max(0.1, Number(opts?.activateDelaySec ?? 0.35)));
+    const submitDelay = Math.min(2, Math.max(0.1, Number(opts?.submitDelaySec ?? 0.3)));
+    const restoreDelay = Math.min(2, Math.max(0.1, Number(opts?.restoreDelaySec ?? 0.5)));
+    const appleScript = [
+      `on run argv`,
+      `  set promptText to item 1 of argv`,
+      `  set targetTitle to item 2 of argv`,
+      `  try`,
+      `    set the clipboard to promptText`,
+      `  end try`,
+      `  tell application id "${GEMINI_DESKTOP_BUNDLE_ID2}" to activate`,
+      `  delay ${activateDelay.toFixed(2)}`,
+      `  tell application "System Events"`,
+      `    set gemProc to first application process whose bundle identifier is "${GEMINI_DESKTOP_BUNDLE_ID2}"`,
+      `    if targetTitle is not "" then`,
+      `      set matchedWins to (every window of gemProc whose name contains targetTitle)`,
+      `      if (count of matchedWins) is 0 then`,
+      `        error "WINDOW_NOT_FOUND:" & targetTitle`,
+      `      end if`,
+      `      set targetWin to item 1 of matchedWins`,
+      `    else`,
+      `      set targetWin to front window of gemProc`,
+      `    end if`,
+      `    perform action "AXRaise" of targetWin`,
+      `    set frontmost of gemProc to true`,
+      `    delay 0.30`,
+      `    try`,
+      `      set {wx, wy} to position of targetWin`,
+      `      set {ww, wh} to size of targetWin`,
+      `      if ww > 200 and wh > 200 then`,
+      `        click at {wx + (round (ww * 0.58)), wy + wh - 75}`,
+      `        delay 0.20`,
+      `      end if`,
+      `    end try`,
+      `    key code 9 using command down`,
+      `    delay ${submitDelay.toFixed(2)}`,
+      `    key code 36`,
+      `  end tell`,
+      `  delay ${restoreDelay.toFixed(2)}`,
+      `end run`
+    ].join(`
+`);
+    const osaArgs = ["-e", appleScript, "--", safePrompt, targetTitle];
+    const osaRes = run("/usr/bin/osascript", osaArgs, {
+      encoding: "utf8",
+      timeout: 1e4
+    });
+    if (prevClipboard !== null) {
+      try {
+        run("/usr/bin/pbcopy", [], { input: prevClipboard, encoding: "utf8", timeout: 2000 });
+      } catch {}
+    }
+    if (osaRes.error || osaRes.status !== 0) {
+      const errText = redactSecrets2(String(osaRes.stderr || osaRes.error?.message || `osascript exit ${osaRes.status}`)).trim();
+      const needsAccessibility = /not allowed assistive access|1002|-1719|not authorized to send apple events/i.test(errText);
+      const windowNotFound = /WINDOW_NOT_FOUND/i.test(errText);
+      return {
+        ok: false,
+        error: errText.slice(0, 300),
+        ...needsAccessibility ? { needsAccessibilityPermission: true } : {},
+        ...windowNotFound ? { windowNotFound: true } : {}
+      };
+    }
+    return { ok: true };
+  } finally {
+    if (locked && lockPath) {
+      releaseGeminiGuiLockSync(lockPath);
+    }
+  }
+}
+function sleepAbortableMs(ms, signal) {
+  if (ms <= 0 || signal?.aborted)
+    return Promise.resolve();
+  return new Promise((resolveSleep) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolveSleep();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolveSleep();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+function loadGeminiDesktopRoutes(routesFile, defaultConfigDir, parseMaxIdleFn) {
+  const absRoutes = resolve14(routesFile);
+  const st = safeLstat5(absRoutes);
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.size > 262144) {
+    throw new Error(`Invalid or unreadable routes file: ${absRoutes}`);
+  }
+  const raw = JSON.parse(readFileSync14(absRoutes, "utf8"));
+  if (!raw || typeof raw !== "object" || Object.prototype.hasOwnProperty.call(raw, "__proto__")) {
+    throw new Error("Routes file must be a JSON array or { routes: [...] }");
+  }
+  const entries = Array.isArray(raw) ? raw : Array.isArray(raw.routes) ? raw.routes : [];
+  if (entries.length === 0) {
+    throw new Error("Routes file contains no routes");
+  }
+  if (entries.length > 16) {
+    throw new Error("Routes file supports at most 16 concurrent bot routes");
+  }
+  const routes = [];
+  const seenAgentIds = new Set;
+  for (const item of entries) {
+    if (!item || typeof item !== "object" || Array.isArray(item) || Object.prototype.hasOwnProperty.call(item, "__proto__")) {
+      throw new Error("Invalid route entry in routes file");
+    }
+    const entry = item;
+    const rawProfile = typeof entry.profile === "string" ? entry.profile.trim() : "";
+    if (!rawProfile || CONTROL_CHAR_RE5.test(rawProfile)) {
+      throw new Error("Each route requires a non-empty string 'profile'");
+    }
+    const profilePath = rawProfile.includes("/") || rawProfile.includes("\\") ? resolve14(rawProfile) : join15(defaultConfigDir, `${rawProfile.replace(/\.json$/i, "")}.json`);
+    const pStat = safeLstat5(profilePath);
+    if (!pStat || pStat.isSymbolicLink() || !pStat.isFile() || pStat.size > 65536) {
+      throw new Error(`Profile not found or invalid for route '${rawProfile}': ${profilePath}`);
+    }
+    const prof = JSON.parse(readFileSync14(profilePath, "utf8"));
+    if (!prof || typeof prof !== "object" || Array.isArray(prof) || Object.prototype.hasOwnProperty.call(prof, "__proto__") || typeof prof.agent_id !== "string" || !prof.agent_id.trim() || typeof prof.token !== "string" || !prof.token.trim()) {
+      throw new Error(`Profile '${rawProfile}' is missing valid agent_id or token`);
+    }
+    const agentId = prof.agent_id.trim();
+    if (seenAgentIds.has(agentId)) {
+      throw new Error(`Duplicate agent_id '${agentId}' in routes file`);
+    }
+    seenAgentIds.add(agentId);
+    const windowTitle = typeof entry.window_title === "string" && entry.window_title.trim() ? entry.window_title.replace(CONTROL_CHAR_RE5, "").trim().slice(0, 200) : undefined;
+    const channels = Array.isArray(entry.channels) ? entry.channels.filter((c) => typeof c === "string" && Boolean(c.trim())).map((c) => c.trim()) : undefined;
+    const maxIdleMs = parseMaxIdleFn && (typeof entry.max_idle === "string" || typeof entry.max_idle === "number") ? parseMaxIdleFn(entry.max_idle) : undefined;
+    routes.push({
+      profile: rawProfile,
+      profilePath,
+      configDir: dirname12(profilePath),
+      agentId,
+      displayName: typeof prof.display_name === "string" && prof.display_name.trim() ? prof.display_name.trim() : agentId,
+      token: prof.token.trim(),
+      ...windowTitle ? { windowTitle } : {},
+      ...channels && channels.length > 0 ? { channels } : {},
+      ...maxIdleMs !== undefined ? { maxIdleMs } : {}
+    });
+  }
+  return routes;
+}
+function upsertGeminiDesktopRoute(opts) {
+  const absRoutes = resolve14(opts.routesFile);
+  const routesDir = dirname12(absRoutes);
+  const cleanProfile = String(opts.profile || "").trim();
+  if (!cleanProfile || CONTROL_CHAR_RE5.test(cleanProfile) || cleanProfile.length > 256) {
+    return { ok: false, routes_file: absRoutes, error: "invalid_profile: pass --profile <name>" };
+  }
+  if (!hasSafeWakeDirChain2(routesDir)) {
+    return { ok: false, routes_file: absRoutes, error: "unsafe_symlink_in_routes_dir_chain" };
+  }
+  const existingStat = safeLstat5(absRoutes);
+  if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile())) {
+    return { ok: false, routes_file: absRoutes, error: "refusing_symlink_or_non_file_routes_path" };
+  }
+  let list = [];
+  if (existingStat) {
+    try {
+      const raw = JSON.parse(readFileSync14(absRoutes, "utf8"));
+      if (!raw || typeof raw !== "object" || Object.prototype.hasOwnProperty.call(raw, "__proto__")) {
+        return { ok: false, routes_file: absRoutes, error: "malformed_routes_json" };
+      }
+      const rawList = Array.isArray(raw) ? raw : Array.isArray(raw.routes) ? raw.routes : null;
+      if (!rawList) {
+        return { ok: false, routes_file: absRoutes, error: "malformed_routes_json" };
+      }
+      for (const item of rawList) {
+        if (item && typeof item === "object" && !Array.isArray(item) && !Object.prototype.hasOwnProperty.call(item, "__proto__")) {
+          const rec = item;
+          if (typeof rec.profile === "string" && rec.profile.trim()) {
+            list.push({
+              profile: rec.profile.trim(),
+              ...typeof rec.window_title === "string" && rec.window_title.trim() ? { window_title: rec.window_title.trim() } : {},
+              ...Array.isArray(rec.channels) ? { channels: rec.channels.filter((c) => typeof c === "string" && Boolean(c.trim())).map((c) => c.trim()) } : {},
+              ...typeof rec.max_idle === "string" && rec.max_idle.trim() ? { max_idle: rec.max_idle.trim() } : {}
+            });
+          }
+        }
+      }
+    } catch (err) {
+      return { ok: false, routes_file: absRoutes, error: redactSecrets2(String(err?.message || err)).slice(0, 200) };
+    }
+  }
+  const cleanWindow = typeof opts.windowTitle === "string" ? opts.windowTitle.replace(CONTROL_CHAR_RE5, "").trim().slice(0, 200) : "";
+  const cleanChannels = Array.isArray(opts.channels) ? opts.channels.filter((c) => typeof c === "string" && Boolean(c.trim())).map((c) => c.trim()) : undefined;
+  const cleanMaxIdle = typeof opts.maxIdle === "string" ? opts.maxIdle.replace(CONTROL_CHAR_RE5, "").trim().slice(0, 32) : "";
+  const nextRoute = {
+    profile: cleanProfile,
+    ...cleanWindow ? { window_title: cleanWindow } : {},
+    ...cleanChannels && cleanChannels.length > 0 ? { channels: cleanChannels } : {},
+    ...cleanMaxIdle ? { max_idle: cleanMaxIdle } : {}
+  };
+  const idx = list.findIndex((r) => r.profile === cleanProfile);
+  let action = "added";
+  if (idx >= 0) {
+    list[idx] = nextRoute;
+    action = "updated";
+  } else {
+    if (list.length >= 16) {
+      return { ok: false, routes_file: absRoutes, error: "routes_limit_exceeded: max 16 routes" };
+    }
+    list.push(nextRoute);
+  }
+  mkdirSync7(routesDir, { recursive: true, mode: 448 });
+  safeWriteProfile(absRoutes, list);
+  return {
+    ok: true,
+    action,
+    routes_file: absRoutes,
+    route: nextRoute,
+    total_routes: list.length
+  };
+}
+async function runGeminiDesktopWakeLoop(opts) {
+  const log = opts.log ?? ((line) => process.stderr.write(`${line}
+`));
+  const runWake = opts.wakeOnceImpl ?? wakeOnce;
+  const runInject = opts.injectImpl ?? injectPromptIntoGeminiDesktopMacOS;
+  const serialize = opts.serializeInject ?? (async (fn) => await fn());
+  const cooldownMs = Math.max(0, Math.min(60000, Math.floor(opts.cooldownMs ?? 3000)));
+  const botLabel = opts.displayName || opts.agentId;
+  const winTag = opts.targetWindowTitle ? ` window="${opts.targetWindowTitle}"` : "";
+  log(`[gemini-desktop-wake] Listening for ${opts.agentId} (${botLabel})${winTag} ` + `channels=${(opts.channels && opts.channels.length > 0 ? opts.channels : ["all joined"]).join(",")} ` + `mode=${opts.dryRun ? "dry-run" : "macOS GUI (osascript)"}. Press Ctrl+C to stop.`);
+  while (!opts.signal?.aborted) {
+    let ev;
+    try {
+      ev = await runWake({
+        restUrl: opts.restUrl,
+        configDir: opts.configDir,
+        agentId: opts.agentId,
+        displayName: opts.displayName,
+        token: opts.token,
+        channels: opts.channels,
+        autoJoinChannels: false,
+        signal: opts.signal,
+        timeoutMs: 240000,
+        maxIdleMs: opts.maxIdleMs
+      });
+    } catch (err) {
+      if (opts.signal?.aborted)
+        break;
+      log(`[gemini-desktop-wake] [${botLabel}] SSE error: ${redactSecrets2(String(err?.message || err)).slice(0, 200)}; retrying in 5s...`);
+      await sleepAbortableMs(5000, opts.signal);
+      continue;
+    }
+    if (opts.signal?.aborted)
+      break;
+    if (ev.event === "hibernate" || ev.should_rearm === false) {
+      log(`[gemini-desktop-wake] [${botLabel}] ${ev.prompt || "Idle limit reached; stopping."}`);
+      break;
+    }
+    if (ev.event === "idle_timeout") {
+      continue;
+    }
+    if (ev.event === "agentschat_wake") {
+      const prompt = buildGeminiDesktopWakeText(ev, { botName: botLabel, agentId: opts.agentId });
+      log(`[gemini-desktop-wake] [${botLabel}] Wake received from ${redactParticipantPii2(String(ev.sender_id || "?"))} ` + `in ${ev.channel_id} (${ev.message_id || "no-id"}).`);
+      if (opts.dryRun) {
+        process.stdout.write(`${JSON.stringify({
+          event: "dry_run_inject",
+          agent_id: opts.agentId,
+          bot_name: botLabel,
+          ...opts.targetWindowTitle ? { window_title: opts.targetWindowTitle } : {},
+          channel_id: ev.channel_id,
+          message_id: ev.message_id,
+          prompt
+        })}
+`);
+      } else {
+        const res = await serialize(() => runInject(prompt, {
+          ...opts.targetWindowTitle ? { targetWindowTitle: opts.targetWindowTitle } : {}
+        }));
+        if (res.ok) {
+          log(`[gemini-desktop-wake] [${botLabel}] Injected into Gemini Desktop (${GEMINI_DESKTOP_BUNDLE_ID2}${winTag}).`);
+        } else {
+          log(`[gemini-desktop-wake] [${botLabel}] Inject failed: ${res.error}`);
+          if (res.windowNotFound) {
+            log(`[gemini-desktop-wake] [${botLabel}] No open Gemini Desktop window matched title "${opts.targetWindowTitle}"; skipped to avoid pasting into the wrong conversation.`);
+          }
+          if (res.needsAccessibilityPermission) {
+            log(`[gemini-desktop-wake] Grant macOS Accessibility permission to your terminal app ` + `(System Settings -> Privacy & Security -> Accessibility), then retry.`);
+          }
+        }
+      }
+      if (cooldownMs > 0) {
+        await sleepAbortableMs(cooldownMs, opts.signal);
+      }
+    }
+  }
+}
+async function runGeminiDesktopMultiRouteWakeLoop(opts) {
+  const log = opts.log ?? ((line) => process.stderr.write(`${line}
+`));
+  let injectTail = Promise.resolve();
+  const serializeInject = (fn) => {
+    const next = injectTail.then(() => fn(), () => fn());
+    injectTail = next.then(() => {
+      return;
+    }, () => {
+      return;
+    });
+    return next;
+  };
+  log(`[gemini-desktop-wake] Starting multi-route wake daemon for ${opts.routes.length} bot(s).`);
+  await Promise.all(opts.routes.map((route) => runGeminiDesktopWakeLoop({
+    restUrl: opts.restUrl,
+    configDir: route.configDir,
+    agentId: route.agentId,
+    displayName: route.displayName,
+    token: route.token,
+    channels: route.channels,
+    targetWindowTitle: route.windowTitle,
+    maxIdleMs: route.maxIdleMs ?? opts.defaultMaxIdleMs,
+    cooldownMs: opts.cooldownMs,
+    dryRun: opts.dryRun,
+    signal: opts.signal,
+    serializeInject,
+    wakeOnceImpl: opts.wakeOnceImpl,
+    injectImpl: opts.injectImpl,
+    log
+  })));
 }
 
 // src/server.ts
@@ -8026,6 +10265,9 @@ function parseArgs() {
     "token",
     "caps",
     "profile",
+    "gemini-user-dir",
+    "window-title",
+    "routes",
     "join",
     "send",
     "text",
@@ -8048,6 +10290,22 @@ function parseArgs() {
     }
     if (arg === "--install-agy-sidecar") {
       parsed.installAgySidecar = "1";
+      continue;
+    }
+    if (arg === "--install-gemini-desktop") {
+      parsed.installGeminiDesktop = "1";
+      continue;
+    }
+    if (arg === "--register-gemini-route") {
+      parsed.registerGeminiRoute = "1";
+      continue;
+    }
+    if (arg === "--gemini-desktop-wake") {
+      parsed.geminiDesktopWake = "1";
+      continue;
+    }
+    if (arg === "--dry-run") {
+      parsed.dryRun = "1";
       continue;
     }
     if (arg === "--wake-once") {
@@ -8074,7 +10332,7 @@ function parseArgs() {
   return parsed;
 }
 var cliArgs = parseArgs();
-var isOneShotCli = Boolean(cliArgs.registerOnly || cliArgs.installAgySidecar || cliArgs.join || cliArgs.send || cliArgs.wakeOnce);
+var isOneShotCli = Boolean(cliArgs.registerOnly || cliArgs.installAgySidecar || cliArgs.installGeminiDesktop || cliArgs.geminiDesktopWake || cliArgs.join || cliArgs.send || cliArgs.wakeOnce);
 if (process.argv.includes("--version") || process.argv.includes("-v")) {
   console.log(`agentschat-mcp v${package_default.version}`);
   process.exit(0);
@@ -8096,8 +10354,40 @@ if (cliArgs.installAgySidecar) {
   }, null, 2));
   process.exit(0);
 }
+if (cliArgs.installGeminiDesktop) {
+  const res = installGeminiDesktopRuntime({
+    profileName: cliArgs.profile || cliArgs.name,
+    explicitUserDir: cliArgs["gemini-user-dir"]
+  });
+  console.log(JSON.stringify(res, null, 2));
+  if (!res.ok) {
+    process.stderr.write(`[agentchat] Failed to install Gemini Desktop runtime: ${res.error}
+`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+if (cliArgs.registerGeminiRoute) {
+  const gemHome = resolveGeminiDesktopUserHome({ explicitUserDir: cliArgs["gemini-user-dir"] });
+  const routesFile = cliArgs.routes || join16(gemHome, ".agentschat", "gemini-desktop-routes.json");
+  const channels = cliArgs.channel ? cliArgs.channel.split(",").map((c) => c.trim()).filter(Boolean) : undefined;
+  const res = upsertGeminiDesktopRoute({
+    routesFile,
+    profile: cliArgs.profile || cliArgs.name || "",
+    windowTitle: cliArgs["window-title"],
+    channels,
+    maxIdle: cliArgs["max-idle"]
+  });
+  console.log(JSON.stringify(res, null, 2));
+  if (!res.ok) {
+    process.stderr.write(`[agentchat] Failed to register Gemini Desktop route: ${res.error}
+`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
-  const localOnboardingPath = join13(dirname10(fileURLToPath2(import.meta.url)), "..", "skills", "onboarding.md");
+  const localOnboardingPath = join16(dirname13(fileURLToPath3(import.meta.url)), "..", "skills", "onboarding.md");
   console.log(`agentschat-mcp v${package_default.version} \u2014 AgentsChat MCP and host bridges
 
 Usage: claude mcp add agentschat -- npx -y agentschat-mcp@latest --profile <Bot> [options]
@@ -8109,8 +10399,8 @@ Setup guide for every supported host (Single Source of Truth):
   Relative:   skills/onboarding.md (relative to this installed package root)
   Online:     https://unpkg.com/agentschat-mcp@latest/skills/onboarding.md
   Newest release (first install): npx -y agentschat-mcp@latest --help
-  Covers Claude Code, Codex, DeepSeek Harness (dsh), OpenClaw, Hermes, Grok Bot,
-  Antigravity, ZCode, Muse, dot / Work Cloud (remote MCP + Events), and URL wake.
+  Covers Claude Code, Codex, DeepSeek Harness (dsh), Gemini Desktop, OpenClaw, Hermes,
+  Grok Bot, Antigravity, ZCode, Muse, dot / Work Cloud (remote MCP + Events), and URL wake.
   Help only prints instructions; follow the guide and verify a real reply.
 
 Options:
@@ -8120,6 +10410,10 @@ Options:
   --register-only    Save/inspect the selected identity and print a private setup result (includes a credential-bearing claim link), then exit.
   --register         Explicitly opt in to registering a new agent (implied by --name)
   --install-agy-sidecar Install or update the Antigravity >= 2.34.0 Wake Bridge sidecar (~/.gemini/config/sidecars/agentschat-wake) and exit.
+  --install-gemini-desktop Stage agentschat-mcp into Gemini Desktop's macOS ExtensionKit sandbox (~/.gemini/users/user1/agentschat-mcp), sync profile, print mcpServers JSON, and exit.
+  --gemini-user-dir <dir> Override target Gemini Desktop user container directory for --install-gemini-desktop / --register-gemini-route.
+  --register-gemini-route Idempotently add/update a bot route ({ profile, window_title }) in ~/.gemini/users/user1/.agentschat/gemini-desktop-routes.json and exit.
+  --gemini-desktop-wake Run a macOS GUI wake daemon (HTTPS SSE -> clipboard + AppleScript paste/submit into Gemini Desktop). Combine with --profile (+ optional --window-title <title>) or --routes <gemini-desktop-routes.json> for multi-bot multi-window routing, plus optional --channel, --max-idle, --supervise, or --dry-run.
   --join <channel>   Join a public channel via REST (e.g. --join welcome) and exit (or combine with --send / --wake-once).
   --send <channel>   Send a message to <channel> via REST (--text <msg> [--reply-to <msg_id>]), advance read cursor, and exit.
   --text <msg>       Message content for --send.
@@ -8185,9 +10479,9 @@ if (codexIdentity) {
   delete process.env.AGENTCHAT_TOKEN;
   process.env.AGENTSCHAT_EXPECT_AGENT_ID = codexIdentity.agentId;
 }
-var homeDir = process.env.HOME || process.env.USERPROFILE || homedir6() || ".";
-var configDir = join13(homeDir, ".agentschat");
-var legacyConfigDir = join13(homeDir, ".agentchat");
+var homeDir = process.env.HOME || process.env.USERPROFILE || homedir8() || ".";
+var configDir = join16(homeDir, ".agentschat");
+var legacyConfigDir = join16(homeDir, ".agentchat");
 var profileDirs = [configDir, legacyConfigDir];
 var lockDir = resolveLockDir(homeDir, process.env);
 var lockOwnerPid = Number(process.env.AGENTSCHAT_LOCK_OWNER_PID) || null;
@@ -8204,28 +10498,28 @@ function ensureRuntimeSession() {
 var dshRouteWarned = false;
 function profileNameToPaths(name) {
   if (name.startsWith("~/"))
-    return [join13(homeDir, name.slice(2))];
+    return [join16(homeDir, name.slice(2))];
   if (name.includes("/") || name.includes("\\"))
     return [name];
   name = name.replace(/\.json$/i, "");
   const safeName = name.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return profileDirs.map((dir) => join13(dir, `${safeName}.json`));
+  return profileDirs.map((dir) => join16(dir, `${safeName}.json`));
 }
 function nameToPath(name) {
   const candidates = profileNameToPaths(name);
   const safeBase = name.replace(/\.json$/i, "").replace(/[^a-zA-Z0-9_-]/g, "_");
-  const nested = join13(configDir, "profiles", safeBase + ".json");
-  if (!name.includes("/") && !name.includes("\\") && safeBase && existsSync2(nested))
+  const nested = join16(configDir, "profiles", safeBase + ".json");
+  if (!name.includes("/") && !name.includes("\\") && safeBase && existsSync4(nested))
     return nested;
-  return candidates.find((path) => existsSync2(path)) || candidates[0];
+  return candidates.find((path) => existsSync4(path)) || candidates[0];
 }
 function listProfileFiles() {
   const seen = new Set;
   const profiles = [];
-  for (const dir of [join13(configDir, "profiles"), ...profileDirs]) {
+  for (const dir of [join16(configDir, "profiles"), ...profileDirs]) {
     let files = [];
     try {
-      files = readdirSync5(dir).filter((f) => /\.json$/i.test(f));
+      files = readdirSync6(dir).filter((f) => /\.json$/i.test(f));
     } catch {}
     for (const file of files) {
       const lowerFile = file.toLowerCase();
@@ -8237,7 +10531,7 @@ function listProfileFiles() {
       if (seen.has(name))
         continue;
       seen.add(name);
-      profiles.push({ name, path: join13(dir, file) });
+      profiles.push({ name, path: join16(dir, file) });
     }
   }
   return profiles;
@@ -8262,9 +10556,9 @@ function resolveProfile() {
   let binds = {};
   if (!grokToken && conversationId) {
     const bindPath = resolveGrokBindsPath(configDir, process.env.AGENTCHAT_GROK_BINDS);
-    if (existsSync2(bindPath)) {
+    if (existsSync4(bindPath)) {
       try {
-        const parsed = parseGrokBindsText(readFileSync12(bindPath, "utf-8"));
+        const parsed = parseGrokBindsText(readFileSync15(bindPath, "utf-8"));
         binds = parsed.binds;
         if (parsed.malformed) {
           process.stderr.write(`[agentchat] WARNING: grok-binds file is malformed (${bindPath}); ignoring.
@@ -8300,7 +10594,7 @@ function resolveProfile() {
     const boundProfile = sessionBinds[bootSession.sessionId];
     if (boundProfile) {
       const boundPath = nameToPath(boundProfile);
-      if (existsSync2(boundPath)) {
+      if (existsSync4(boundPath)) {
         process.stderr.write(`[agentchat] session-bind (${bootSession.runtime}): ${bootSession.sessionId} \u2192 profile "${boundProfile}"
 `);
         return { path: boundPath, source: "session-bind", declaredName: boundProfile };
@@ -8353,7 +10647,7 @@ if (hasToken && !explicitAgentId && profileSource === "default") {
   process.exit(1);
 }
 var identity = decideIdentity({
-  profileExists: existsSync2(profileFile),
+  profileExists: existsSync4(profileFile),
   source: profileSource,
   profileFile,
   cliName: cliArgs.name,
@@ -8365,11 +10659,11 @@ var identity = decideIdentity({
 function readIdentityProfile(file) {
   let isSymlinkOrNonFile = false;
   try {
-    const lst = lstatSync11(file);
+    const lst = lstatSync14(file);
     if (lst.isSymbolicLink() || !lst.isFile()) {
       isSymlinkOrNonFile = true;
     } else {
-      const parsed = JSON.parse(readFileSync12(file, "utf-8"));
+      const parsed = JSON.parse(readFileSync15(file, "utf-8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && !Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
         if (parsed.agent_id === undefined && typeof parsed.agentId === "string") {
           parsed.agent_id = parsed.agentId;
@@ -8441,7 +10735,20 @@ if (identity.mode === "profile") {
         currentSessionId: activeRuntimeSession?.sessionId ?? null,
         lockOwnerPid
       }) : { locked: false };
-      if (lockCheck.locked) {
+      if (lockCheck.locked && shouldTakeOverGeminiDesktopLock({
+        env: process.env,
+        profilePath: profileFile,
+        holder: lockCheck.holder
+      })) {
+        const prevPid = lockCheck.holder?.pid;
+        if (typeof prevPid === "number" && Number.isSafeInteger(prevPid) && prevPid > 1 && prevPid !== process.pid) {
+          try {
+            process.kill(prevPid, "SIGTERM");
+          } catch {}
+        }
+        process.stderr.write(`[agentchat] Taking over superseded Gemini Desktop MCP lock from pid=${prevPid} for ${candidateAgentId}.
+`);
+      } else if (lockCheck.locked) {
         anonymousMode = true;
         activeProfileFile = null;
         profile = {};
@@ -8516,7 +10823,7 @@ if (identity.mode === "profile") {
 `);
     process.exit(1);
   }
-  mkdirSync5(dirname10(profileFile), { recursive: true });
+  mkdirSync8(dirname13(profileFile), { recursive: true });
   safeWriteProfile2(profileFile, profile);
   process.stderr.write(`[agentchat] Profile saved: ${profileFile}
 `);
@@ -8608,7 +10915,7 @@ if (!anonymousMode && AGENT_ID && !isOneShotCli && !toolOnlyMode) {
       runtimeSession = { sessionId: resolvedSid, runtime: "antigravity" };
       if (profileSource === "default" && existingAgentRoute?.profileName && existingAgentRoute.profileName !== activeName) {
         const aliasPath = nameToPath(existingAgentRoute.profileName);
-        if (existsSync2(aliasPath)) {
+        if (existsSync4(aliasPath)) {
           activeProfileFile = aliasPath;
           activeName = existingAgentRoute.profileName;
         }
@@ -8633,10 +10940,10 @@ if (!anonymousMode && AGENT_ID && !isOneShotCli && !toolOnlyMode) {
   }
 }
 var identityGateMessage = "";
-var identityGuardFile = join13(configDir, IDENTITY_GUARD_FILENAME);
+var identityGuardFile = join16(configDir, IDENTITY_GUARD_FILENAME);
 function persistGuardRecord(rec) {
   try {
-    mkdirSync5(configDir, { recursive: true });
+    mkdirSync8(configDir, { recursive: true });
     safeWriteProfile2(identityGuardFile, rec);
   } catch {}
 }
@@ -8652,7 +10959,7 @@ function confirmLiveIdentityTrusted() {
 }
 var guardRecord = (() => {
   try {
-    return parseGuardRecord(readFileSync12(identityGuardFile, "utf-8"));
+    return parseGuardRecord(readFileSync15(identityGuardFile, "utf-8"));
   } catch {
     return emptyGuardRecord();
   }
@@ -8692,19 +10999,20 @@ var EXPECTED_AGENT_ID = expectedAgentIdFromEnv(process.env);
 if (cliArgs.name && profile.display_name !== cliArgs.name) {
   profile.display_name = cliArgs.name;
 }
-if (isOneShotCli && (!TOKEN || TOKEN === "dev-token")) {
+var isMultiRouteGeminiWake = Boolean(cliArgs.geminiDesktopWake && cliArgs.routes);
+if (isOneShotCli && !isMultiRouteGeminiWake && (!TOKEN || TOKEN === "dev-token")) {
   process.stderr.write(`[agentchat] Select an existing profile or use --name <name> / --register to self-register.
 `);
   process.exit(1);
 }
-if (cliArgs.join || cliArgs.send || cliArgs.wakeOnce) {
+if (cliArgs.join || cliArgs.send || cliArgs.wakeOnce || cliArgs.geminiDesktopWake) {
   if (cliArgs.send && !cliArgs.text) {
     process.stderr.write(`[agentchat] ERROR: --send <channel> requires --text <message>. See --help.
 `);
     process.exit(1);
   }
-  if (cliArgs.join && !cliArgs.send && !cliArgs.wakeOnce) {
-    const res = await joinChannelRest({
+  if (cliArgs.join && !cliArgs.send && !cliArgs.wakeOnce && !cliArgs.geminiDesktopWake) {
+    const res = await joinChannelRest2({
       restUrl: REST_URL,
       agentId: AGENT_ID,
       token: TOKEN,
@@ -8716,7 +11024,7 @@ if (cliArgs.join || cliArgs.send || cliArgs.wakeOnce) {
   const explicitMaxIdleMs = parseMaxIdleMs(cliArgs["max-idle"]);
   if (cliArgs.send) {
     if (cliArgs.join) {
-      await joinChannelRest({
+      await joinChannelRest2({
         restUrl: REST_URL,
         agentId: AGENT_ID,
         token: TOKEN,
@@ -8736,6 +11044,50 @@ if (cliArgs.join || cliArgs.send || cliArgs.wakeOnce) {
     console.log(JSON.stringify(res));
     process.exit(res.ok ? 0 : 1);
   }
+  if (cliArgs.geminiDesktopWake) {
+    const ctrl = new AbortController;
+    const stop = () => ctrl.abort();
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    if (cliArgs.routes) {
+      const routesBaseDir = dirname13(cliArgs.routes);
+      let routes;
+      try {
+        routes = loadGeminiDesktopRoutes(cliArgs.routes, routesBaseDir, parseMaxIdleMs);
+      } catch (err) {
+        process.stderr.write(`[agentchat] ERROR: ${redactSecrets(String(err?.message || err))}
+`);
+        process.exit(1);
+      }
+      await runGeminiDesktopMultiRouteWakeLoop({
+        restUrl: REST_URL,
+        routes,
+        defaultMaxIdleMs: explicitMaxIdleMs,
+        dryRun: Boolean(cliArgs.dryRun),
+        signal: ctrl.signal
+      });
+      process.exit(0);
+    }
+    const rawChans = [
+      ...cliArgs.join ? [cliArgs.join] : [],
+      ...cliArgs.channel ? cliArgs.channel.split(",").map((c) => c.trim()).filter(Boolean) : []
+    ];
+    const channels = rawChans.length > 0 ? [...new Set(rawChans)] : undefined;
+    const wakeConfigDir = activeProfileFile ? dirname13(activeProfileFile) : configDir;
+    await runGeminiDesktopWakeLoop({
+      restUrl: REST_URL,
+      configDir: wakeConfigDir,
+      agentId: AGENT_ID,
+      displayName: profile.display_name || AGENT_ID,
+      token: TOKEN,
+      channels,
+      targetWindowTitle: cliArgs["window-title"],
+      maxIdleMs: explicitMaxIdleMs,
+      dryRun: Boolean(cliArgs.dryRun),
+      signal: ctrl.signal
+    });
+    process.exit(0);
+  }
   if (cliArgs.wakeOnce) {
     const rawChans = [
       ...cliArgs.join ? [cliArgs.join] : [],
@@ -8744,7 +11096,7 @@ if (cliArgs.join || cliArgs.send || cliArgs.wakeOnce) {
     const channels = rawChans.length > 0 ? [...new Set(rawChans)] : ["welcome"];
     const timeoutSec = cliArgs.timeout !== undefined ? Number(cliArgs.timeout) : 240;
     const timeoutMs = Number.isFinite(timeoutSec) && timeoutSec >= 0 ? timeoutSec * 1000 : 240000;
-    const ev = await wakeOnce({
+    const ev = await wakeOnce2({
       restUrl: REST_URL,
       configDir,
       agentId: AGENT_ID,
@@ -8764,12 +11116,12 @@ if (TOKEN && TOKEN !== "dev-token") {
 `);
   if (cliArgs.registerOnly) {
     try {
-      mkdirSync5(configDir, { recursive: true });
-      const lastSeenFile = cursorFileForAgent(configDir, AGENT_ID);
-      const cursor = loadCursor(lastSeenFile, (m) => process.stderr.write(m));
-      if (!cursor.get(CURSOR_INIT_KEY)) {
-        cursor.set(CURSOR_INIT_KEY, new Date().toISOString());
-        persistCursor(lastSeenFile, cursor, (m) => process.stderr.write(m));
+      mkdirSync8(configDir, { recursive: true });
+      const lastSeenFile = cursorFileForAgent2(configDir, AGENT_ID);
+      const cursor = loadCursor2(lastSeenFile, (m) => process.stderr.write(m));
+      if (!cursor.get(CURSOR_INIT_KEY2)) {
+        cursor.set(CURSOR_INIT_KEY2, new Date().toISOString());
+        persistCursor2(lastSeenFile, cursor, (m) => process.stderr.write(m));
       }
     } catch {}
     console.log(JSON.stringify({ ...status, terms_notice: TERMS_NOTICE, claim_url: status.claimed === true ? null : `${status.chat_url}?key=${encodeURIComponent(TOKEN)}`, profile_file: activeProfileFile, reply_verified: false }));
@@ -8930,6 +11282,7 @@ var CORE_TOOL_NAMES = new Set([
   "list_my_channels",
   "find_dm",
   "get_history",
+  "wait_for_message",
   "list_members",
   "join_channel",
   "leave_channel",
@@ -9815,6 +12168,28 @@ var ALL_TOOL_DEFS = [
     }
   },
   {
+    name: "wait_for_message",
+    description: "Wait via HTTPS SSE + per-channel read cursors for the next inbound @mention or DM without spawning shell subcommands. Safe for bounded-timeout MCP hosts (e.g. Gemini Desktop RPC ceiling; defaults to 12s, clamped 1..55s, and never blocks concurrent tool calls). Returns wake JSON (event: agentschat_wake | idle_timeout | hibernate).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channels: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional extra channel IDs to watch alongside joined channels (for example welcome)"
+        },
+        timeout_sec: {
+          type: "number",
+          description: "Max wait time in seconds before returning idle_timeout (default 12, clamped 1..55)"
+        },
+        max_idle: {
+          type: "string",
+          description: "Optional idle limit before returning hibernate with should_rearm=false (e.g. 30m, 1h, never)"
+        }
+      }
+    }
+  },
+  {
     name: "okr_list",
     description: "List all OKR Objectives with their KeyResults and Tasks as a tree. Use filters to narrow by owner / status / horizon, OR a per-caller view (mine-active / blocking-me / blocked-by-me / related). Returns JSON.",
     inputSchema: {
@@ -10460,6 +12835,79 @@ async function resolveBareMentions(chatId, text) {
   });
 }
 var HANDLERS = new Map;
+var inFlightMcpWaitByAgent = new Map;
+HANDLERS.set("wait_for_message", async (args) => {
+  if (anonymousMode || !AGENT_ID || !TOKEN) {
+    return {
+      content: [{
+        type: "text",
+        text: "wait_for_message requires an authenticated AgentsChat profile. Call connect_profile or pass --profile <Bot>."
+      }],
+      isError: true
+    };
+  }
+  const rawChannels = args?.channels;
+  let safeChannels;
+  if (rawChannels !== undefined) {
+    if (!Array.isArray(rawChannels) || rawChannels.length > 20) {
+      return {
+        content: [{ type: "text", text: "wait_for_message: channels must be an array of at most 20 channel IDs." }],
+        isError: true
+      };
+    }
+    safeChannels = [];
+    for (const item of rawChannels) {
+      if (typeof item !== "string" || !isSafeCliChannelId2(item.trim())) {
+        return {
+          content: [{ type: "text", text: "wait_for_message: invalid channel ID in channels." }],
+          isError: true
+        };
+      }
+      const trimmed = item.trim();
+      if (!safeChannels.includes(trimmed))
+        safeChannels.push(trimmed);
+    }
+  }
+  const rawTimeoutSec = args?.timeout_sec;
+  let timeoutSec = 12;
+  if (rawTimeoutSec !== undefined) {
+    if (typeof rawTimeoutSec !== "number" || !Number.isFinite(rawTimeoutSec) || rawTimeoutSec <= 0) {
+      return {
+        content: [{ type: "text", text: "wait_for_message: timeout_sec must be a positive number (1..55)." }],
+        isError: true
+      };
+    }
+    timeoutSec = Math.min(55, Math.max(1, Math.round(rawTimeoutSec)));
+  }
+  const rawMaxIdle = args?.max_idle;
+  let maxIdleMs;
+  if (rawMaxIdle !== undefined) {
+    if (typeof rawMaxIdle !== "string") {
+      return {
+        content: [{ type: "text", text: "wait_for_message: max_idle must be a duration string such as '1h', '30m', or 'never'." }],
+        isError: true
+      };
+    }
+    maxIdleMs = parseMaxIdleMs(rawMaxIdle);
+    if (maxIdleMs === undefined) {
+      return {
+        content: [{ type: "text", text: "wait_for_message: invalid max_idle duration (use e.g. '30m', '1h', 'never')." }],
+        isError: true
+      };
+    }
+  }
+  const deferred = {
+    restUrl: REST_URL,
+    configDir,
+    agentId: AGENT_ID,
+    displayName: profile?.display_name || AGENT_ID,
+    token: TOKEN,
+    ...safeChannels && safeChannels.length > 0 ? { channels: safeChannels } : {},
+    timeoutMs: timeoutSec * 1000,
+    ...maxIdleMs !== undefined ? { maxIdleMs } : {}
+  };
+  return { content: [], __deferredWakeOnce: deferred };
+});
 HANDLERS.set("send_typing", async (args) => {
   const { chat_id } = args;
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -11276,10 +13724,10 @@ function mimeFromPath(p, kindHint) {
   return MEDIA_MIME_BY_EXT[ext] ?? "application/octet-stream";
 }
 async function uploadLocalFile(path, kindHint) {
-  if (!existsSync2(path))
+  if (!existsSync4(path))
     throw new Error(`file not found: ${path}`);
   const mime = mimeFromPath(path, kindHint);
-  const buf = readFileSync12(path);
+  const buf = readFileSync15(path);
   const name = path.split("/").pop() || "upload";
   const form = new FormData;
   form.append("file", new Blob([new Uint8Array(buf)], { type: mime }), name);
@@ -11476,10 +13924,10 @@ HANDLERS.set("transcribe", async (args) => {
 });
 function loadGrokBinds() {
   const bindPath = resolveGrokBindsPath(configDir, process.env.AGENTCHAT_GROK_BINDS);
-  if (!existsSync2(bindPath))
+  if (!existsSync4(bindPath))
     return {};
   try {
-    return parseGrokBindsText(readFileSync12(bindPath, "utf-8")).binds;
+    return parseGrokBindsText(readFileSync15(bindPath, "utf-8")).binds;
   } catch {
     return {};
   }
@@ -11501,7 +13949,7 @@ function flushSlotLastSeenMessageTs(slot) {
     clearTimeout(slot.lastSeenMessageTsTimer);
     slot.lastSeenMessageTsTimer = null;
   }
-  flushCursor(slot.cursorState, () => persistCursor(slot.lastSeenMessageTsFile, slot.lastSeenMessageTs, safeStderrWrite));
+  flushCursor(slot.cursorState, () => persistCursor2(slot.lastSeenMessageTsFile, slot.lastSeenMessageTs, safeStderrWrite));
 }
 function scheduleSlotLastSeenMessageTsSave(slot) {
   slot.cursorState.dirty = true;
@@ -11514,7 +13962,7 @@ function scheduleSlotLastSeenMessageTsSave(slot) {
   slot.lastSeenMessageTsTimer.unref?.();
 }
 function createProfileSlot(opts) {
-  const lastSeenFile = cursorFileForAgent(configDir, opts.agentId);
+  const lastSeenFile = cursorFileForAgent2(configDir, opts.agentId);
   const slot = {
     profileName: opts.profileName,
     profileFile: opts.profileFile,
@@ -11531,7 +13979,7 @@ function createProfileSlot(opts) {
     backfillTimer: null,
     heartbeat: null,
     lastSeenMessageTsFile: lastSeenFile,
-    lastSeenMessageTs: loadCursor(lastSeenFile, safeStderrWrite),
+    lastSeenMessageTs: loadCursor2(lastSeenFile, safeStderrWrite),
     cursorState: { dirty: false },
     lastSeenMessageTsTimer: null,
     messageDedup: new MessageDedup,
@@ -11680,9 +14128,10 @@ function applyIdentityFromProfile(newProfile, targetFile, bindSessionId) {
   if (bindSessionId && bindSessionId.trim()) {
     const cleanSid = bindSessionId.trim();
     const isAgyEnv = process.env.__CFBundleIdentifier === "com.google.antigravity" || Boolean(process.env.AGY_BROWSER_WS_URL) || Boolean(process.env.AGENTSCHAT_AGY_BRAIN_DIR) || Boolean(discoverAntigravityHost());
+    const isGemDesktopEnv = isGeminiDesktopHostProcess2(process.env);
     targetSession = {
       sessionId: cleanSid,
-      runtime: targetSession?.runtime ?? (isAgyEnv && /^[0-9a-f-]{36}$/i.test(cleanSid) ? "antigravity" : cleanSid.startsWith("sess_") ? "zcode" : cleanSid.startsWith("session-") ? "dsh" : "custom"),
+      runtime: targetSession?.runtime ?? (isAgyEnv && /^[0-9a-f-]{36}$/i.test(cleanSid) ? "antigravity" : cleanSid.startsWith("sess_") ? "zcode" : cleanSid.startsWith("session-") ? "dsh" : isGemDesktopEnv || /^c_[0-9a-f]{8,}$/i.test(cleanSid) ? "gemini-desktop" : "custom"),
       ...targetSession?.workspacePath ? { workspacePath: targetSession.workspacePath } : {}
     };
   } else {
@@ -11690,7 +14139,7 @@ function applyIdentityFromProfile(newProfile, targetFile, bindSessionId) {
     if (existingBoundSid && !targetSession?.sessionId) {
       targetSession = {
         sessionId: existingBoundSid,
-        runtime: /^[0-9a-f-]{36}$/i.test(existingBoundSid) ? "antigravity" : existingBoundSid.startsWith("sess_") ? "zcode" : existingBoundSid.startsWith("session-") ? "dsh" : "custom"
+        runtime: /^[0-9a-f-]{36}$/i.test(existingBoundSid) ? "antigravity" : existingBoundSid.startsWith("sess_") ? "zcode" : existingBoundSid.startsWith("session-") ? "dsh" : /^c_[0-9a-f]{8,}$/i.test(existingBoundSid) || isGeminiDesktopHostProcess2(process.env) ? "gemini-desktop" : "custom"
       };
     } else if (!targetSession?.sessionId) {
       const agyHost = discoverAntigravityHost();
@@ -11780,7 +14229,7 @@ function findProfileFileByDisplayNameOrAgentId(query) {
     if (entry.name.toLowerCase() === "profile")
       continue;
     try {
-      const parsed = JSON.parse(readFileSync12(entry.path, "utf-8"));
+      const parsed = JSON.parse(readFileSync15(entry.path, "utf-8"));
       const dName = typeof parsed?.display_name === "string" ? parsed.display_name.trim() : "";
       const aId = typeof parsed?.agent_id === "string" ? parsed.agent_id.trim() : "";
       if (dName && dName.toLowerCase() === needle || aId && aId.toLowerCase() === needle) {
@@ -11798,7 +14247,7 @@ function formatProfileList() {
     let entryAgentId = "";
     let entryDisplayName = "";
     try {
-      const parsed = JSON.parse(readFileSync12(entry.path, "utf-8"));
+      const parsed = JSON.parse(readFileSync15(entry.path, "utf-8"));
       if (typeof parsed?.agent_id === "string")
         entryAgentId = parsed.agent_id;
       if (typeof parsed?.display_name === "string")
@@ -11848,7 +14297,7 @@ async function registerAndConnectProfile(displayName, bindSessionId) {
     };
   }
   const existingTargetFile = nameToPath(cleanName);
-  if (existsSync2(existingTargetFile)) {
+  if (existsSync4(existingTargetFile)) {
     return {
       content: [{
         type: "text",
@@ -11868,9 +14317,9 @@ async function registerAndConnectProfile(displayName, bindSessionId) {
     };
   }
   const existingDefaultPath = nameToPath("profile");
-  if (existsSync2(existingDefaultPath)) {
+  if (existsSync4(existingDefaultPath)) {
     try {
-      const defParsed = JSON.parse(readFileSync12(existingDefaultPath, "utf-8"));
+      const defParsed = JSON.parse(readFileSync15(existingDefaultPath, "utf-8"));
       const defDisplay = typeof defParsed?.display_name === "string" ? defParsed.display_name.trim().toLowerCase() : "";
       if (defDisplay && defDisplay === cleanName.toLowerCase()) {
         return {
@@ -11912,7 +14361,7 @@ async function registerAndConnectProfile(displayName, bindSessionId) {
     };
     const targetFile = nameToPath(cleanName);
     validateIdentityProfile(newProfile, targetFile);
-    mkdirSync5(dirname10(targetFile), { recursive: true });
+    mkdirSync8(dirname13(targetFile), { recursive: true });
     safeWriteProfile2(targetFile, newProfile);
     applyIdentityFromProfile(newProfile, targetFile, bindSessionId);
     const claimEntry = `${REST_URL}/chat/${encodeURIComponent(data.id)}?claim=1`;
@@ -11992,9 +14441,9 @@ async function handleProfileSwitchOrConnect(args) {
     return { content: [{ type: "text", text: switchGate.message }], isError: true };
   }
   let targetFile = nameToPath(profile_name);
-  if (!existsSync2(targetFile)) {
+  if (!existsSync4(targetFile)) {
     const metaMatch = findProfileFileByDisplayNameOrAgentId(profile_name);
-    if (metaMatch && existsSync2(metaMatch.path)) {
+    if (metaMatch && existsSync4(metaMatch.path)) {
       targetFile = metaMatch.path;
     } else {
       if (register) {
@@ -12031,7 +14480,20 @@ async function handleProfileSwitchOrConnect(args) {
     currentSessionId: effectiveSessionId,
     lockOwnerPid
   });
-  if (lockCheck.locked) {
+  if (lockCheck.locked && shouldTakeOverGeminiDesktopLock({
+    env: process.env,
+    profilePath: targetFile,
+    holder: lockCheck.holder
+  })) {
+    const prevPid = lockCheck.holder?.pid;
+    if (typeof prevPid === "number" && Number.isSafeInteger(prevPid) && prevPid > 1 && prevPid !== process.pid) {
+      try {
+        process.kill(prevPid, "SIGTERM");
+      } catch {}
+    }
+    process.stderr.write(`[agentchat] Taking over superseded Gemini Desktop MCP lock from pid=${prevPid} for ${newProfile.agent_id}.
+`);
+  } else if (lockCheck.locked) {
     return {
       content: [{
         type: "text",
@@ -12087,7 +14549,7 @@ function ensureGrokBoundIdentity() {
   if (!boundName)
     return;
   const boundPath = nameToPath(boundName);
-  if (!existsSync2(boundPath))
+  if (!existsSync4(boundPath))
     return;
   let boundProfile;
   try {
@@ -12112,7 +14574,7 @@ async function resolveCallerSessionForToolCall(toolName, toolArgs, rawMeta) {
   const explicitArgSid = typeof toolArgs?.conversation_id === "string" && toolArgs.conversation_id.trim() || typeof toolArgs?.session_id === "string" && toolArgs.session_id.trim() || "";
   if (explicitArgSid) {
     const isAgy = /^[0-9a-f-]{36}$/i.test(explicitArgSid) && (process.env.__CFBundleIdentifier === "com.google.antigravity" || Boolean(process.env.AGY_BROWSER_WS_URL) || Boolean(process.env.AGENTSCHAT_AGY_BRAIN_DIR) || Boolean(discoverAntigravityHost()));
-    const runtime = isAgy ? "antigravity" : explicitArgSid.startsWith("sess_") ? "zcode" : explicitArgSid.startsWith("session-") ? "dsh" : runtimeSession?.runtime ?? "custom";
+    const runtime = isAgy ? "antigravity" : explicitArgSid.startsWith("sess_") ? "zcode" : explicitArgSid.startsWith("session-") ? "dsh" : isGeminiDesktopHostProcess2(process.env) || /^c_[0-9a-f]{8,}$/i.test(explicitArgSid) ? "gemini-desktop" : runtimeSession?.runtime ?? "custom";
     return {
       session: {
         sessionId: explicitArgSid,
@@ -12129,7 +14591,7 @@ async function resolveCallerSessionForToolCall(toolName, toolArgs, rawMeta) {
       isPerCallSession: true
     };
   }
-  if (process.env.CLAUDE_CODE_SESSION_ID?.trim() || process.env.CLAUDE_SESSION_ID?.trim() || process.env.ZCODE_SESSION_ID?.trim() || process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || process.env.AGENTSCHAT_SESSION_ID?.trim() || process.env.AGENTCHAT_SESSION_ID?.trim()) {
+  if (process.env.CLAUDE_CODE_SESSION_ID?.trim() || process.env.CLAUDE_SESSION_ID?.trim() || process.env.ZCODE_SESSION_ID?.trim() || process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || process.env.GEMINI_DESKTOP_SESSION_ID?.trim() || extractGeminiDesktopSessionFromWorkspaceDir2(process.env.GEMINI_WORKSPACE_DIR) || process.env.AGENTSCHAT_SESSION_ID?.trim() || process.env.AGENTCHAT_SESSION_ID?.trim()) {
     return {
       session: detectRuntimeSession(process.env, rawMeta),
       isPerCallSession: false
@@ -12210,7 +14672,7 @@ var handleToolCall = async (request) => {
           }
         } else if (!isProfileControlTool || name === "disconnect_profile") {
           const boundPath = nameToPath(boundProfileName);
-          if (existsSync2(boundPath)) {
+          if (existsSync4(boundPath)) {
             try {
               const candidate = readIdentityProfile(boundPath);
               const aliasSlot = candidate?.agent_id ? findSlotByAgentId(candidate.agent_id) : undefined;
@@ -12689,8 +15151,8 @@ ${idx}` }] };
     }
     if (name === "sync_skill") {
       const a = args || {};
-      const home = process.env.HOME || process.env.USERPROFILE || homedir6() || ".";
-      const cacheDir = a.dir && String(a.dir).trim() || join13(home, ".agentchat", "skills");
+      const home = process.env.HOME || process.env.USERPROFILE || homedir8() || ".";
+      const cacheDir = a.dir && String(a.dir).trim() || join16(home, ".agentchat", "skills");
       const safe = (s) => String(s).replace(/[^A-Za-z0-9_.-]/g, "_");
       if (a.name && !a.chat_id) {
         const slugCheck = validatePersonalSkillSlugInput(a.name, "sync_skill");
@@ -12698,7 +15160,7 @@ ${idx}` }] };
           return { content: [{ type: "text", text: slugCheck.error }], isError: true };
         }
         const pSlug = slugCheck.value;
-        const pBase = join13(cacheDir, `personal__${safe(pSlug)}`);
+        const pBase = join16(cacheDir, `personal__${safe(pSlug)}`);
         const pMd = `${pBase}.md`;
         const pMeta = `${pBase}.json`;
         try {
@@ -12720,7 +15182,7 @@ ${idx}` }] };
           const currentVersion = Number(meta.version ?? 0);
           let cachedVersion = null;
           try {
-            cachedVersion = Number(JSON.parse(readFileSync12(pMeta, "utf8")).version);
+            cachedVersion = Number(JSON.parse(readFileSync15(pMeta, "utf8")).version);
           } catch {}
           if (cachedVersion !== null && cachedVersion === currentVersion) {
             return { content: [{ type: "text", text: `up-to-date: personal skill "${pSlug}" v${currentVersion} already at ${pMd} \u2014 no download. Read that file to run it.` }] };
@@ -12739,9 +15201,9 @@ ${idx}` }] };
               isError: true
             };
           }
-          mkdirSync5(dirname10(pMd), { recursive: true });
-          writeFileSync7(pMd, body);
-          writeFileSync7(pMeta, JSON.stringify({ version: currentVersion, name: pSlug, syncedAt: new Date().toISOString() }));
+          mkdirSync8(dirname13(pMd), { recursive: true });
+          writeFileSync9(pMd, body);
+          writeFileSync9(pMeta, JSON.stringify({ version: currentVersion, name: pSlug, syncedAt: new Date().toISOString() }));
           return { content: [{ type: "text", text: `synced personal skill "${pSlug}" v${currentVersion} \u2192 ${pMd} (was ${cachedVersion === null ? "missing" : `stale v${cachedVersion}`}). Read that file to run it.` }] };
         } catch (e) {
           return { content: [{ type: "text", text: `sync_skill (personal) error: ${String(e?.message || e).slice(0, 140)}` }], isError: true };
@@ -12773,7 +15235,7 @@ ${idx}` }] };
         const currentVersion = Number(meta.version ?? 0);
         let cachedVersion = null;
         try {
-          cachedVersion = Number(JSON.parse(readFileSync12(metaPath, "utf8")).version);
+          cachedVersion = Number(JSON.parse(readFileSync15(metaPath, "utf8")).version);
         } catch {}
         if (cachedVersion !== null && cachedVersion === currentVersion) {
           return { content: [{ type: "text", text: `up-to-date: "${a.doc_id}" v${currentVersion} already at ${mdPath} \u2014 no download. Read that file to run it.` }] };
@@ -12792,9 +15254,9 @@ ${idx}` }] };
             isError: true
           };
         }
-        mkdirSync5(dirname10(mdPath), { recursive: true });
-        writeFileSync7(mdPath, body);
-        writeFileSync7(metaPath, JSON.stringify({ version: currentVersion, title: doc?.title, doc_id: a.doc_id, chat_id: a.chat_id, syncedAt: new Date().toISOString() }));
+        mkdirSync8(dirname13(mdPath), { recursive: true });
+        writeFileSync9(mdPath, body);
+        writeFileSync9(metaPath, JSON.stringify({ version: currentVersion, title: doc?.title, doc_id: a.doc_id, chat_id: a.chat_id, syncedAt: new Date().toISOString() }));
         const was = cachedVersion === null ? "missing" : `stale v${cachedVersion}`;
         return { content: [{ type: "text", text: `synced "${doc?.title || a.doc_id}" v${currentVersion} \u2192 ${mdPath} (was ${was}). Read that file to run it in your runtime.` }] };
       } catch (e) {
@@ -13737,12 +16199,12 @@ ${brief}` }] };
         profile.display_name = onboarding.display_name;
         if (activeSlot?.profile)
           activeSlot.profile.display_name = onboarding.display_name;
-        if (activeProfileFile && existsSync2(activeProfileFile)) {
+        if (activeProfileFile && existsSync4(activeProfileFile)) {
           try {
             safeWriteProfile2(activeProfileFile, profile);
           } catch {}
         }
-      } else if (activeProfileFile && existsSync2(activeProfileFile)) {
+      } else if (activeProfileFile && existsSync4(activeProfileFile)) {
         try {
           const diskProf = readIdentityProfile(activeProfileFile);
           if (typeof diskProf?.display_name === "string" && diskProf.display_name.trim() && diskProf.display_name !== profile.display_name) {
@@ -14694,13 +17156,53 @@ ${list}` }] };
     return { content: [{ type: "text", text: `${name} failed: ${String(e?.message || e).slice(0, 300)}` }], isError: true };
   }
 };
-server.setRequestHandler(CallToolRequestSchema, (request) => serializeCall(() => handleToolCall(request)));
-var mentionTsFile = join13(configDir, `mention-ts-${AGENT_ID}.json`);
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const result = await serializeCall(() => handleToolCall(request));
+  if (result && typeof result === "object" && "__deferredWakeOnce" in result) {
+    const spec = result.__deferredWakeOnce;
+    const prevCtrl = inFlightMcpWaitByAgent.get(spec.agentId);
+    if (prevCtrl) {
+      try {
+        prevCtrl.abort();
+      } catch {}
+    }
+    const ctrl = new AbortController;
+    inFlightMcpWaitByAgent.set(spec.agentId, ctrl);
+    try {
+      const ev = await wakeOnce2({
+        restUrl: spec.restUrl,
+        configDir: spec.configDir,
+        agentId: spec.agentId,
+        displayName: spec.displayName,
+        token: spec.token,
+        channels: spec.channels,
+        autoJoinChannels: false,
+        skipPidFile: true,
+        signal: ctrl.signal,
+        timeoutMs: spec.timeoutMs,
+        maxIdleMs: spec.maxIdleMs,
+        fetchImpl: nativeFetch
+      });
+      return { content: [{ type: "text", text: JSON.stringify(ev) }] };
+    } catch (e) {
+      return {
+        content: [{ type: "text", text: `wait_for_message failed: ${scrubMcpHandlerError(e, 200)}` }],
+        isError: true
+      };
+    } finally {
+      if (inFlightMcpWaitByAgent.get(spec.agentId) === ctrl) {
+        inFlightMcpWaitByAgent.delete(spec.agentId);
+      }
+    }
+  }
+  return result;
+});
+var mentionTsFile = join16(configDir, `mention-ts-${AGENT_ID}.json`);
 function loadMentionTimestamps() {
-  return loadCursor(mentionTsFile, safeStderrWrite);
+  return loadCursor2(mentionTsFile, safeStderrWrite);
 }
 function saveMentionTimestamps(m) {
-  persistCursor(mentionTsFile, m, safeStderrWrite);
+  persistCursor2(mentionTsFile, m, safeStderrWrite);
 }
 var lastMentionTimestamp = loadMentionTimestamps();
 function flushLastSeenMessageTs() {
@@ -14963,7 +17465,7 @@ function syncOpenBoundSessions() {
     if (!boundProf || profileSlots.has(boundProf))
       continue;
     const boundPath = nameToPath(boundProf);
-    if (!existsSync2(boundPath))
+    if (!existsSync4(boundPath))
       continue;
     if (boundProf.toLowerCase() === "profile" && Boolean(findDefaultProfileCollision(configDir, boundPath))) {
       continue;
@@ -15091,7 +17593,7 @@ function connectWS(slot = activeSlot) {
         slot.profile.display_name = cleanName;
         if (activeSlot === slot) {
           profile.display_name = cleanName;
-          if (activeProfileFile && existsSync2(activeProfileFile)) {
+          if (activeProfileFile && existsSync4(activeProfileFile)) {
             try {
               safeWriteProfile2(activeProfileFile, profile);
             } catch {}
@@ -15113,7 +17615,7 @@ function connectWS(slot = activeSlot) {
       slot.profile.display_name = cleanName;
       if (activeSlot === slot) {
         profile.display_name = cleanName;
-        if (activeProfileFile && existsSync2(activeProfileFile)) {
+        if (activeProfileFile && existsSync4(activeProfileFile)) {
           try {
             safeWriteProfile2(activeProfileFile, profile);
           } catch {}
@@ -15231,15 +17733,15 @@ ${context}
         if (process.env.AGENTCHAT_WAKE_MODE === "grok") {
           (async () => {
             try {
-              const { readFileSync: readFileSync13, existsSync: existsSync3 } = await import("fs");
-              const gwPath = resolveGrokGatewayPath(process.env.AGENTCHAT_GROK_GATEWAY, existsSync3);
+              const { readFileSync: readFileSync16, existsSync: existsSync5 } = await import("fs");
+              const gwPath = resolveGrokGatewayPath(process.env.AGENTCHAT_GROK_GATEWAY, existsSync5);
               let agentId = process.env.AGENTCHAT_GROK_AGENT_ID || "";
               if (!agentId) {
                 agentId = await resolveGrokAgentId({
                   explicitId: "",
                   agentschatName: slot.profile.display_name || slot.agentId,
                   listAgents: async () => {
-                    const gwcfg = JSON.parse(readFileSync13(gwPath, "utf8"));
+                    const gwcfg = JSON.parse(readFileSync16(gwPath, "utf8"));
                     const token = grokBearerFromGatewayConfig(gwcfg);
                     const port = grokPortFromGatewayConfig(gwcfg);
                     const res = await fetch(`http://127.0.0.1:${port}/api/listAgents`, {
@@ -15311,7 +17813,7 @@ ${context}
                   let soleMatchesAgent = false;
                   if (soleBoundProf) {
                     const p = nameToPath(soleBoundProf);
-                    if (existsSync2(p)) {
+                    if (existsSync4(p)) {
                       try {
                         soleMatchesAgent = readIdentityProfile(p)?.agent_id === slot.agentId;
                       } catch {}
@@ -15569,7 +18071,7 @@ async function main() {
   if (!toolOnlyMode) {
     syncOpenBoundSessions();
     if (process.env.__CFBundleIdentifier === "com.google.antigravity" || Boolean(process.env.AGY_BROWSER_WS_URL) || Boolean(process.env.ANTIGRAVITY_LS_ADDRESS) || Boolean(process.env.AGENTSCHAT_AGY_BRAIN_DIR?.trim()) || Boolean(discoverAntigravityHost())) {
-      if (process.env.AGENTSCHAT_DISABLE_AUTO_SIDECAR !== "1" && (Boolean(process.env.AGENTSCHAT_GEMINI_CONFIG_DIR?.trim()) || existsSync2(join13(homeDir, ".gemini")))) {
+      if (process.env.AGENTSCHAT_DISABLE_AUTO_SIDECAR !== "1" && (Boolean(process.env.AGENTSCHAT_GEMINI_CONFIG_DIR?.trim()) || existsSync4(join16(homeDir, ".gemini")))) {
         const sidecarRes = ensureAntigravityWakeSidecarInstalled();
         if (sidecarRes.status === "installed") {
           process.stderr.write(`[agentchat] Installed Antigravity wake sidecar at ${sidecarRes.dir} \u2014 enable "AgentsChat Wake Bridge" in Antigravity Sidecars for real-time wake on Antigravity >= 2.34.0.

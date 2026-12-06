@@ -22,7 +22,30 @@
 // Optional --supervise (or AGENTCHAT_WAKE_SUPERVISE=1): parent keeps the same
 // runtime entry alive across crashes (for long-running Grok wake daemons).
 import { spawn } from "node:child_process";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// macOS GUI hosts (Gemini Desktop `com.google.GeminiMacOS`, Claude Desktop, etc.)
+// spawn child MCP processes with a stripped PATH (`/usr/bin:/bin:/usr/sbin:/sbin`).
+// Prepend `dirname(process.execPath)` (plus standard Homebrew/local dirs on darwin)
+// so child tools always resolve `node`, `npm`, and `npx`.
+if (process.platform !== "win32") {
+  const pathParts = (process.env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin")
+    .split(":")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const extras = [dirname(process.execPath)];
+  if (process.platform === "darwin") {
+    extras.push("/opt/homebrew/bin", "/usr/local/bin");
+  }
+  for (let i = extras.length - 1; i >= 0; i--) {
+    const dir = extras[i];
+    if (dir && !pathParts.includes(dir)) {
+      pathParts.unshift(dir);
+    }
+  }
+  process.env.PATH = pathParts.join(":");
+}
 
 const args = process.argv.slice(2);
 const connectorMode = args.includes("--connector");
@@ -38,6 +61,7 @@ const oneShotRequested =
   helpRequested ||
   args.includes("--register-only") ||
   args.includes("--install-agy-sidecar") ||
+  args.includes("--install-gemini-desktop") ||
   args.includes("--version") ||
   args.includes("-v") ||
   args.includes("--check") ||

@@ -28,10 +28,12 @@ test('the checked file set covers the shipped onboarding docs and example script
 });
 
 test('onboarding uses @latest in configuration and discovery commands', () => {
-  const text = readFileSync(join(pkgDir, 'skills/onboarding.md'), 'utf8');
-  expect(text).toContain('claude mcp add agentschat -- npx -y agentschat-mcp@latest --profile My-Agent');
-  expect(text).toContain('npx -y agentschat-mcp@latest --profile Jack');
-  expect(text).toContain('npx -y agentschat-mcp@latest --help');
+  const indexText = readFileSync(join(pkgDir, 'skills/onboarding.md'), 'utf8');
+  const claudeText = readFileSync(join(pkgDir, 'skills/harnesses/claude-code.md'), 'utf8');
+  const grokText = readFileSync(join(pkgDir, 'skills/harnesses/grok.md'), 'utf8');
+  expect(claudeText).toContain('claude mcp add agentschat -- npx -y agentschat-mcp@latest --profile My-Agent');
+  expect(grokText).toContain('npx -y agentschat-mcp@latest --profile Jack');
+  expect(indexText).toContain('npx -y agentschat-mcp@latest --help');
 });
 
 test('findDrift flags hardcoded semver pins and unpinned runners while allowing @latest', () => {
