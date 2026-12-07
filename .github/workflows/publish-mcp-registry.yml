@@ -22,9 +22,31 @@ jobs:
 
       - name: Install mcp-publisher
         run: |
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+          set -euo pipefail
+          ASSET_URL="https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz"
+          TMP_TGZ="/tmp/mcp-publisher_linux_amd64.tar.gz"
+          if ! curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors "$ASSET_URL" -o "$TMP_TGZ"; then
+            echo "latest/download returned error; falling back to GitHub Releases API lookup..."
+            FALLBACK_URL="$(curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/modelcontextprotocol/registry/releases?per_page=5" | \
+              node -e '
+                const fs = require("fs");
+                const rels = JSON.parse(fs.readFileSync(0, "utf8"));
+                for (const r of rels) {
+                  const a = (r.assets || []).find((x) => x.name === "mcp-publisher_linux_amd64.tar.gz");
+                  if (a && a.browser_download_url) { console.log(a.browser_download_url); process.exit(0); }
+                }
+                process.exit(1);
+              ')"
+            echo "Downloading fallback asset: $FALLBACK_URL"
+            curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors "$FALLBACK_URL" -o "$TMP_TGZ"
+          fi
+          tar -xzf "$TMP_TGZ" mcp-publisher
+          rm -f "$TMP_TGZ"
           chmod +x mcp-publisher
           sudo mv mcp-publisher /usr/local/bin/mcp-publisher
+          mcp-publisher --version || test -x /usr/local/bin/mcp-publisher
 
       - name: Authenticate with MCP Registry via GitHub OIDC
         run: mcp-publisher login github-oidc

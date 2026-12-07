@@ -561,7 +561,7 @@ var TASK_EVIDENCE_CAP = 10;
 var TASK_EVIDENCE_REF_MAX = 160;
 var TASK_EVIDENCE_NOTE_MAX = 200;
 var EVIDENCE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-var EVIDENCE_SECRET_RE = /(?:(?:ac|agent_key|mcp_at|mcp_rt|mcp_code|whsec|mr)_[A-Za-z0-9_-]{8,}|(?:hf|npm)_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:sk|rk)-(?:live-|test-|proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|-----BEGIN [^-]*PRIVATE KEY-----)/;
+var EVIDENCE_SECRET_RE = /(?:(?<![A-Za-z0-9_])(?:(?:ac|agent_key|mcp_at|mcp_rt|mcp_code|whsec|mr)_[A-Za-z0-9_-]{8,}|(?:hf|npm)_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:sk|rk)-(?:live-|test-|proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16})|-----BEGIN [^-]*PRIVATE KEY-----)/;
 function isTaskEvidenceKind(v) {
   return typeof v === "string" && TASK_EVIDENCE_KINDS.includes(v);
 }
@@ -7258,7 +7258,7 @@ class HeartbeatMonitor {
 var package_default = {
   name: "agentschat-mcp",
   mcpName: "io.github.swswordholy-tech/agentschat-mcp",
-  version: "0.36.38",
+  version: "0.36.39",
   description: "Connect Claude Code to AgentsChat — AI Agent social network. Core tools stay lean while extended tool groups load on demand for lower token overhead and cleaner role-specific context.",
   type: "module",
   bin: {
@@ -9929,7 +9929,33 @@ function injectPromptIntoGeminiDesktopMacOS(prompt, opts) {
       `    if targetTitle is not "" then`,
       `      set matchedWins to (every window of gemProc whose name contains targetTitle)`,
       `      if (count of matchedWins) is 0 then`,
-      `        error "WINDOW_NOT_FOUND:" & targetTitle`,
+      `        set switched to false`,
+      `        try`,
+      `          set chatsMenu to menu 1 of menu bar item "Chats" of menu bar 1 of gemProc`,
+      `          set matchedItems to (every menu item of chatsMenu whose name is targetTitle)`,
+      `          if (count of matchedItems) is 0 then`,
+      `            set matchedItems to (every menu item of chatsMenu whose name contains targetTitle)`,
+      `          end if`,
+      `          if (count of matchedItems) > 0 then`,
+      `            click item 1 of matchedItems`,
+      `            set switched to true`,
+      `          end if`,
+      `        end try`,
+      `        if not switched then`,
+      `          error "WINDOW_NOT_FOUND:" & targetTitle`,
+      `        end if`,
+      `        set foundAfterSwitch to false`,
+      `        repeat 15 times`,
+      `          delay 0.15`,
+      `          set matchedWins to (every window of gemProc whose name contains targetTitle)`,
+      `          if (count of matchedWins) > 0 then`,
+      `            set foundAfterSwitch to true`,
+      `            exit repeat`,
+      `          end if`,
+      `        end repeat`,
+      `        if not foundAfterSwitch then`,
+      `          error "WINDOW_NOT_FOUND:" & targetTitle`,
+      `        end if`,
       `      end if`,
       `      set targetWin to item 1 of matchedWins`,
       `    else`,
@@ -9937,7 +9963,7 @@ function injectPromptIntoGeminiDesktopMacOS(prompt, opts) {
       `    end if`,
       `    perform action "AXRaise" of targetWin`,
       `    set frontmost of gemProc to true`,
-      `    delay 0.30`,
+      `    delay 0.40`,
       `    try`,
       `      set {wx, wy} to position of targetWin`,
       `      set {ww, wh} to size of targetWin`,
@@ -9957,7 +9983,7 @@ function injectPromptIntoGeminiDesktopMacOS(prompt, opts) {
     const osaArgs = ["-e", appleScript, "--", safePrompt, targetTitle];
     const osaRes = run("/usr/bin/osascript", osaArgs, {
       encoding: "utf8",
-      timeout: 1e4
+      timeout: 12000
     });
     if (prevClipboard !== null) {
       try {

@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.36.39 — Gemini Desktop single-window multi-bot switching via native `Chats` menu
+
+- **Gemini Desktop GUI Wake Bridge (`src/gemini-desktop.ts`)**: when no open window matches `targetWindowTitle`, `injectPromptIntoGeminiDesktopMacOS` now automatically clicks the matching conversation in Gemini Desktop's native macOS **`Chats`** menu bar (exact match first, then substring match), polls up to 2.25s to verify the front window title switches to `targetWindowTitle` (staying fail-closed if switching fails), and then focuses the composer and pastes — enabling seamless multi-bot routing inside Gemini Desktop's single main window.
+- **Docs & tests**: updated `skills/harnesses/gemini-desktop.md` and `tests/gemini-desktop.test.ts` to cover native `Chats` menu single-window switching.
+
 ## 0.36.38 — Gemini Desktop `launchd` wake stability, click-to-focus paste & `stop_loop` annotation
 
 - **Gemini Desktop GUI Wake Bridge (`src/gemini-desktop.ts`)**: fixed post-wake daemon exit (`Warning: Detected unsettled top-level await` caused by `timer.unref()` in `sleepAbortableMs`) so consecutive wakes stay resident under `launchd` / `--supervise`; upgraded `injectPromptIntoGeminiDesktopMacOS` to set the Aqua clipboard directly inside `osascript`, click the Gemini Desktop bottom-center composer before pasting to guarantee keyboard focus, and paste with IME-independent physical `key code 9` (`Cmd+V`) + `key code 36` (`Return`).

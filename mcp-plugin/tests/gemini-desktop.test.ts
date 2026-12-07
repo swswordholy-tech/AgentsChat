@@ -230,6 +230,7 @@ describe("Gemini Desktop runtime & path resolution", () => {
     const osaCall = calls.find((c) => c.cmd === "/usr/bin/osascript")!;
     expect(osaCall.args[0]).toBe("-e");
     expect(osaCall.args[1]).toContain("on run argv");
+    expect(osaCall.args[1]).toContain('menu bar item "Chats"');
     expect(osaCall.args[1]).toContain('perform action "AXRaise"');
     expect(osaCall.args[1]).not.toContain("Quant Window");
     expect(osaCall.args[2]).toBe("--");

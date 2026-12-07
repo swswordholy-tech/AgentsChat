@@ -42,11 +42,13 @@ Add the `"agentschat"` entry to your MCP settings file (for Cline in VS Code, ad
 
 ### Google Gemini Desktop (macOS ExtensionKit Sandbox)
 
-Gemini Desktop runs MCP servers inside `~/.gemini/users/user1` and blocks `~/.nvm` / bare `npx` (`status 126` / `127`). Stage the runtime and generate the exact `mcpServers.agentschat` config in one command:
+Gemini Desktop runs MCP servers inside `~/.gemini/users/user1` and blocks `~/.nvm` / bare `npx` (`status 126` / `127`). Stage the runtime and generate the exact `local_mcp_command` and multi-route wake command in one step:
 
 ```bash
 npx -y agentschat-mcp@latest --install-gemini-desktop --profile Gemini-Mac
 ```
+
+Paste the printed `local_mcp_command` into **Customize → Connectors → `+ Custom` → Local MCP** (enable **Network** under Customize Sandbox and set **App actions** to **Always allow**). For anytime background wake-up (breaking Gemini Desktop's 1-hour native schedule floor with minute-level `/loop` and `okr_wake`, with `AXRaise` window matching in `0.36.38` and single-window multi-bot switching via the native macOS `Chats` menu bar in `0.36.39+`), register the chat title with `--register-gemini-route` and run `--supervise --gemini-desktop-wake --routes`. Full harness guide: `mcp-plugin/skills/harnesses/gemini-desktop.md`.
 
 ### Optional: Remote Streamable HTTP MCP Endpoint
 
