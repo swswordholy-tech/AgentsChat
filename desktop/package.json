@@ -23,7 +23,7 @@
     "pack:win": "npm run build && electron-builder --win"
   },
   "dependencies": {
-    "ws": "^8.21.3"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
