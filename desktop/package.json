@@ -26,7 +26,7 @@
     "ws": "^8.23.1"
   },
   "devDependencies": {
-    "@types/node": "^22.13.0",
+    "@types/node": "^26.6.11",
     "@types/ws": "^8.18.1",
     "electron": "^35.1.5",
     "electron-builder": "^26.0.12",
