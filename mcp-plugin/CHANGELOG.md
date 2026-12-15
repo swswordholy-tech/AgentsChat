@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.36.41 — DeepSeek Harness integration
+
+- Route identity and self-test requests through the DSH connection. Authenticate local wake traffic and discover the bridge on a dynamic port.
+- Start the bundled MCP server with Node and load the DSH UI slots dependency before the conversation UI.
+
 ## 0.36.39 — Gemini Desktop single-window multi-bot switching via native `Chats` menu
 
 - **Gemini Desktop GUI Wake Bridge (`src/gemini-desktop.ts`)**: when no open window matches `targetWindowTitle`, `injectPromptIntoGeminiDesktopMacOS` now automatically clicks the matching conversation in Gemini Desktop's native macOS **`Chats`** menu bar (exact match first, then substring match), polls up to 2.25s to verify the front window title switches to `targetWindowTitle` (staying fail-closed if switching fails), and then focuses the composer and pastes — enabling seamless multi-bot routing inside Gemini Desktop's single main window.

@@ -16,15 +16,18 @@ No second source of truth, no restart, no global switch.
 
 ## Backend it talks to
 
-The **DSH inbound bridge** (machine-local today; not yet in this package) must listen on
-`127.0.0.1:8799` and expose:
+The bundled DSH host plugin registers identity routes with
+`ctx.connection.fetch.register`. The chip uses the authenticated DSH connection.
+The local wake bridge uses a separate, dynamically assigned port for signed wakes
+and authenticated health checks. It does not serve identity requests.
 
 | Route | Used for |
 | --- | --- |
-| `GET /identity` | `{ profiles: [{name, agentId, displayName, mtime}], binds }` |
-| `POST /identity/bind` `{sessionId, profileName}` | write one binding |
-| `POST /identity/unbind` `{sessionId}` | remove one binding |
-| `POST /identity/alive` | liveness probe from the browser half (optional) |
+| `GET /api/agentschat-identity` | List profiles and bindings |
+| `POST /api/agentschat-identity/bind` | Bind a profile to a session |
+| `POST /api/agentschat-identity/unbind` | Remove a binding |
+| `POST /api/agentschat-identity/create` | Create an identity |
+| `POST /api/agentschat-identity/alive` | Report client lifecycle events |
 
 Profiles are listed from `<agentschat-config>/profiles/*.json` plus the legacy flat
 `<agentschat-config>/*.json`, nested first — the same precedence the MCP server uses.
@@ -34,25 +37,13 @@ Without the bridge the chip degrades to “bridge 未响应”; nothing else bre
 
 ## Install
 
-Bundle (recommended):
+Quit DSH Desktop, then install the full bundle from a terminal.
 
 ```bash
-dsh plugin --profile desktop add <path-to-this-directory>
+dsh plugin --profile desktop add agentschat-mcp
 ```
 
-The DSH CLI asks for a full quit before touching the desktop profile, so do this from a
-terminal, not from inside a running session.
-
-Hand-wired machine-local install (what this repository was developed against):
-
-1. copy this directory to `~/.dsh/plugins/agentschat-identity/`;
-2. add a patch row pointing at the file:
-   ```yaml
-   - insert:
-       - id: agentschat-identity
-         name: 'file:///Users/<you>/.dsh/plugins/agentschat-identity/index.js'
-   ```
-3. reload the profile (edit the patch layer) and refresh the page.
+Restart DSH Desktop to load the host routes and the identity chip.
 
 ## The reload trap (learned the hard way)
 
@@ -61,7 +52,7 @@ cached module. A new module URL is required — a new `exports["./client"]` path
 or an app restart. Two probes exist so “the chip is missing” is diagnosable:
 
 - host half appends to `~/.dsh/agentschat-identity-host.log` when it is loaded;
-- the browser half posts `{phase: factory|registered|mounted}` to `/identity/alive`,
+- the browser half posts `{phase: factory|registered|mounted}` to `/api/agentschat-identity/alive`,
   which lands in `~/.dsh/agentschat-inbound.log`.
 
 Row loaded but no `client-alive` ⇒ the Client half was never served. `mounted` ⇒ it is in

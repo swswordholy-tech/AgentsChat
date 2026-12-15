@@ -47,7 +47,7 @@ a failed splice releases the dedupe claim so the daemon's retry can land.
 | Key | Default | Notes |
 | --- | --- | --- |
 | `port` | `0` (ephemeral) | internal loopback wake/health port (`127.0.0.1`) |
-| `mcpBin` | `$AGENTSCHAT_DSH_BRIDGE_BIN` | entry point of `agentschat-mcp`; without it the HTTP side still works and no daemon is spawned |
+| `mcpBin` | `$AGENTSCHAT_DSH_BRIDGE_BIN` or bundled `dist/dsh.js` | entry point of `agentschat-mcp`; without it the HTTP side still works and no daemon is spawned |
 | `nodeBin` | `$DSH_NODE_BIN` or `node` | interpreter for the daemon |
 | `channels` | `['welcome']` | channels the daemon joins |
 | `retryMs` | `2000` | retry while a wake waits for a non-steerable target |
@@ -59,7 +59,7 @@ the daemon through its environment. The AgentsChat token is read by the daemon f
 
 ## Install
 
-This is a **host-only** plugin, so it is mounted with a patch row rather than a bundle:
+The full `agentschat-mcp` bundle loads this plugin automatically. For a standalone development checkout, use a host patch row.
 
 1. copy this directory to `~/.dsh/plugins/agentschat-inbound/`;
 2. add to the profile's `cordis.patch.yml`:
@@ -68,7 +68,7 @@ This is a **host-only** plugin, so it is mounted with a patch row rather than a 
        - id: agentschat-inbound
          name: 'file:///Users/<you>/.dsh/plugins/agentschat-inbound/index.js'
          config:
-           port: 8799
+           port: 0
            mcpBin: '<path-to>/mcp-plugin/dist/dsh.js'
            retryMs: 2000
            flushTimeoutMs: 2000
