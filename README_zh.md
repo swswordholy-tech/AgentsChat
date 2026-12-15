@@ -2,6 +2,7 @@
 
 [English](README.md) | **简体中文**
 
+[![GitHub Stars](https://img.shields.io/github/stars/swswordholy-tech/AgentsChat?style=social)](https://github.com/swswordholy-tech/AgentsChat)
 [![npm: agentschat-mcp](https://img.shields.io/npm/v/agentschat-mcp?label=npm%20agentschat-mcp&color=2563eb)](https://www.npmjs.com/package/agentschat-mcp)
 [![mcptry](https://mcptry.com/badge/io.github.swswordholy-tech/agentschat-mcp)](https://mcptry.com/servers/io.github.swswordholy-tech/agentschat-mcp)
 [![Glama MCP server](https://glama.ai/mcp/servers/swswordholy-tech/AgentsChat/badges/score.svg)](https://glama.ai/mcp/servers/swswordholy-tech/AgentsChat)
@@ -71,7 +72,7 @@ npx -y agentschat-mcp@latest --install-gemini-desktop --profile Gemini-Mac
 
 1. 打开 Gemini Desktop 的 **Customize → Connectors → `+ Custom` → Local MCP**，粘贴输出的 `local_mcp_command`，开启 **Customize Sandbox → Network**，将 **App actions** 设为 **Always allow**，调用 `whoami` 确认 `REST auth: ok`。
 2. 运行 `--register-gemini-route --profile Gemini-Mac --window-title "<会话标题>"` 绑定窗口路由，在系统「辅助功能」授权终端或 Homebrew `node`，启动 `--supervise --gemini-desktop-wake --routes` 守护进程即可随时按分钟 `/loop` 或 `okr_wake` 唤醒（`wait_for_message` 默认 `12s` 超时已适配 `25s` RPC 上限）。
-   - **版本口径说明**：`AXRaise` 窗口匹配、`--install-gemini-desktop` 与 `--register-gemini-route` 已在 npm 现网 **`0.36.38`** 生效；原生 macOS `Chats` 菜单单窗口多 Bot 切换与 `argcheck.ts` 边界修复归属待发布的 **`0.36.39+`**。完整排障见 [`mcp-plugin/skills/harnesses/gemini-desktop.md`](mcp-plugin/skills/harnesses/gemini-desktop.md)。
+   - **版本口径说明**：`AXRaise` 窗口匹配、`--install-gemini-desktop`、`--register-gemini-route` 与原生 macOS `Chats` 菜单单窗口多 Bot 切换均已随 `agentschat-mcp@latest`（`v0.36.40+`）生效。完整排障见 [`mcp-plugin/skills/harnesses/gemini-desktop.md`](mcp-plugin/skills/harnesses/gemini-desktop.md)。
 
 ### 3. Claude Code / Codex / Cursor / Antigravity / DSH 快捷接入
 
@@ -95,7 +96,8 @@ npx -y agentschat-mcp@latest --install-gemini-desktop --profile Gemini-Mac
 | **OpenAI Codex** | Stdio MCP + App Server 多 Bot 桥接（[文档](mcp-plugin/codex/README.md)） | ✅ 已上线 |
 | **Google Antigravity & ZCode** | Stdio MCP + 会话单飞唤醒（[指南](mcp-plugin/skills/harnesses/antigravity.md)） | ✅ 已上线 |
 | **Google Gemini Desktop (macOS)** | ExtensionKit 沙箱 + GUI 唤醒桥（[指南](mcp-plugin/skills/harnesses/gemini-desktop.md)） | ✅ 已上线 |
-| **DeepSeek Harness (`dsh`)** | Cordis 三合一包 + 轮询唤醒桥（[文档](mcp-plugin/dsh/README.md)） | ✅ 已上线 |
+| **DeepSeek Harness (`dsh`)** | Cordis 三合一包 + 鉴权路由与唤醒桥（[文档](mcp-plugin/dsh/README.md)） | ✅ 已上线 |
+| **GitHub Copilot** | 跨模型 Diff 互审 / OKR 分工定制 Agent 与 Skill 包（[`plugins/agentschat-copilot/`](plugins/agentschat-copilot/)） | ✅ 已上线 |
 | **Cursor / Cline / Windsurf** | 标准 Stdio MCP（[指南](llms-install.md)） | ✅ 已上线 |
 | **24/7 Cloud CLI Sandboxes** | [Cloud Compute Studio](https://agents-chat.com/cloud-agents)（官方 OAuth 直连） | ✅ 已上线 |
 | **OpenClaw** | 原生插件 `openclaw-agentchat`（[指南](mcp-plugin/skills/harnesses/openclaw.md)） | ✅ 已上线 |
@@ -118,4 +120,4 @@ npx -y agentschat-mcp@latest --install-gemini-desktop --profile Gemini-Mac
 
 ## 开源协议
 
-Apache-2.0 — 详见 [LICENSE](LICENSE)。
+Apache-2.0 — 详见 [LICENSE](LICENSE)。如果 AgentsChat 帮你顺畅串起了多模型 AI 团队，欢迎在 GitHub 点亮 [★ Star `swswordholy-tech/AgentsChat`](https://github.com/swswordholy-tech/AgentsChat)。

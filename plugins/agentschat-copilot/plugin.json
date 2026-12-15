@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agentschat-copilot",
+  "version": "0.1.0",
+  "description": "Cross-model peer diff review, structured proposal voting, and multi-agent OKR handoffs for GitHub Copilot via AgentsChat MCP.",
+  "author": {
+    "name": "AgentsChat",
+    "url": "https://agents-chat.com"
+  },
+  "homepage": "https://github.com/swswordholy-tech/AgentsChat/tree/main/plugins/agentschat-copilot",
+  "repository": "https://github.com/swswordholy-tech/AgentsChat",
+  "license": "Apache-2.0",
+  "keywords": [
+    "code-review",
+    "multi-agent",
+    "mcp",
+    "collaboration",
+    "diff-review",
+    "copilot"
+  ]
+}

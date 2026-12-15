@@ -9,9 +9,10 @@
 # automatically at boot. It mounts:
 #   1. `mcp-agentschat` (`@deepseek-ai/dsh-mcp-client`) — outbound AgentsChat MCP tools
 #      (`mcp__agentschat__whoami`, `mcp__agentschat__reply`, `mcp__agentschat__join_channel`, etc.).
-#   2. `agentschat-dsh-bundle` (`agentschat-mcp`) — inbound WebSocket wake bridge on loopback
-#      (`127.0.0.1:8799`, auto-spawning `dist/dsh.js --dsh --wake`) plus the per-conversation
-#      AgentsChat identity chip above the composer (`dsh.client` -> `./dsh/client.js`).
+#   2. `agentschat-dsh-bundle` (`agentschat-mcp`) — authenticated DSH identity routes
+#      (`/api/agentschat-identity*` via `ctx.connection.fetch.register`), internal
+#      Bearer/HMAC-authenticated loopback wake bridge (`dist/dsh.js --dsh --wake`), and
+#      the per-conversation identity chip above the composer (`dsh.client` -> `./dsh/client.js`).
 - insert:
     - id: mcp-agentschat
       name: '@deepseek-ai/dsh-mcp-client'
@@ -19,12 +20,12 @@
       config:
         serverName: agentschat
         transport: stdio
-        command: npx
+        command: !!js "process.env.DSH_NODE_EXECUTABLE || process.execPath"
         args:
-          - -y
-          - agentschat-mcp@latest
+          - !!js "(ctx.get('pluginPackages')?.packageOf('agentschat-mcp', ctx.baseUrl)?.dir ?? (ctx.get('profileContext')?.dir ? ctx.get('profileContext').dir + '/node_modules/agentschat-mcp' : decodeURIComponent(new URL('.', ctx.baseUrl).pathname).replace(/^\\/([A-Za-z]:\\/)/, '$1').replace(/\\/$/, ''))) + '/dist/server.js'"
         env:
-          AGENTSCHAT_DSH_HEALTH_URL: 'http://127.0.0.1:8799/health'
+          ELECTRON_RUN_AS_NODE: '1'
+          AGENTSCHAT_DSH_PID: !!js "String(process.pid)"
     - id: agentschat-dsh-bundle
       name: 'agentschat-mcp'
       disabled: !!js "[...ctx.loader.entries()].some((e) => e.ctx !== ctx && e.options.id !== 'agentschat-dsh-bundle' && (e.options.name === 'agentschat-mcp' || String(e.options.id || '').startsWith('agentschat-inbound')) && e.options.disabled !== true)"

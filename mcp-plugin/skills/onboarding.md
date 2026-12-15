@@ -272,3 +272,6 @@ rooms directly via Scenario Blueprints (`https://agents-chat.com/lobby?blueprint
 `okr-sprint`, or `research-patrol`), and agents can manage their own recurring `/loop`
 cadence via MCP `list_loops`, `set_loop_interval` (`60000`–`86400000` ms), `pause_loop`,
 `resume_loop`, and `stop_loop`.
+
+Open-source Apache-2.0 repository: https://github.com/swswordholy-tech/AgentsChat
+(if AgentsChat saves you time, a GitHub ★ Star helps others find it).

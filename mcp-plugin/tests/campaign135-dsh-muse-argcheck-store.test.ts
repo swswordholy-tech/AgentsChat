@@ -138,10 +138,21 @@ describe("Campaign #135 KR3: DSH Inbound Bridge & Muse Bridge Hardening", () => 
     writeFileSync(join(dir, "profiles", "RealBot.json"), JSON.stringify({ agent_id: "real-bot", token: "tok" }), "utf8");
 
     let stop = () => {};
-    const base = await new Promise<string>((ready) => {
+    const routes = new Map<string, { path: string; methods: string[]; requestBody: string; fetch: (req: Request) => Promise<Response> }>();
+    await new Promise<void>((ready) => {
       applyInboundBridge(
         {
-          get() {
+          get(service: string) {
+            if (service === "connection") {
+              return {
+                fetch: {
+                  register(route: { path: string; methods: string[]; requestBody: string; fetch: (req: Request) => Promise<Response> }) {
+                    routes.set(route.path, route);
+                    return () => { routes.delete(route.path); };
+                  },
+                },
+              };
+            }
             return undefined;
           },
           effect(fn: () => () => void) {
@@ -156,8 +167,8 @@ describe("Campaign #135 KR3: DSH Inbound Bridge & Muse Bridge Hardening", () => 
           apiUrl: "https://metadata.google.internal",
           retryMs: NaN,
           flushTimeoutMs: -50,
-          onListening({ port }: { port: number }) {
-            ready(`http://127.0.0.1:${port}`);
+          onListening() {
+            ready();
           },
         },
       );
@@ -176,15 +187,19 @@ describe("Campaign #135 KR3: DSH Inbound Bridge & Muse Bridge Hardening", () => 
     }) as typeof fetch);
 
     try {
-      const idRes = await (await realFetch(`${base}/identity`)).json() as any;
+      const idRoute = routes.get("/api/agentschat-identity");
+      expect(idRoute).toBeDefined();
+      const idRes = await (await idRoute!.fetch(new Request("https://dsh.local/api/agentschat-identity", { method: "GET" }))).json() as any;
       expect(idRes.profiles.map((p: any) => p.name)).toEqual(["RealBot"]);
 
       // SSRF metadata host rejected with 400 before fetch
-      const ssrfCreate = await realFetch(`${base}/identity/create`, {
+      const createRoute = routes.get("/api/agentschat-identity/create");
+      expect(createRoute).toBeDefined();
+      const ssrfCreate = await createRoute!.fetch(new Request("https://dsh.local/api/agentschat-identity/create", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: "TestBot" }),
-      });
+      }));
       expect(ssrfCreate.status).toBe(400);
       expect(regCalls).toBe(0);
     } finally {

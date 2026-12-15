@@ -6746,22 +6746,76 @@ function newestSessionLog(dshHome, nowMs, maxAgeMs) {
   }
   return best?.sid ?? null;
 }
+function readDshBridgeSecret(opts) {
+  const env = opts?.env ?? process.env;
+  const envSecret = env.AGENTSCHAT_DSH_HEALTH_SECRET?.trim() || env.DSH_WAKE_SECRET?.trim() || env.AGENTCHAT_WAKE_SECRET?.trim();
+  if (envSecret)
+    return envSecret;
+  const dir = opts?.agentschatDir?.trim() || env.AGENTSCHAT_DIR?.trim() || join9(homedir5(), ".agentschat");
+  const secretPath = join9(dir, "dsh-inbound.secret");
+  const st = safeLstat3(secretPath);
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > 4096)
+    return;
+  try {
+    const raw = readFileSync8(secretPath, "utf8").trim();
+    return raw || undefined;
+  } catch {
+    return;
+  }
+}
+function resolveDshBridgeRuntime(opts) {
+  const env = opts?.env ?? process.env;
+  const dir = opts?.agentschatDir?.trim() || env.AGENTSCHAT_DIR?.trim() || join9(homedir5(), ".agentschat");
+  const dirStat = safeLstat3(dir);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory() || !isSafeDirOrMissing(dir))
+    return null;
+  const pidCandidate = env.AGENTSCHAT_DSH_PID?.trim() || (process.ppid > 1 ? String(process.ppid) : "");
+  const candidates = [
+    ...pidCandidate && /^\d{1,10}$/.test(pidCandidate) ? [join9(dir, `dsh-bridge-${pidCandidate}.json`)] : [],
+    join9(dir, "dsh-bridge-runtime.json")
+  ];
+  for (const filePath of candidates) {
+    const st = safeLstat3(filePath);
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > 16384)
+      continue;
+    try {
+      const parsed = JSON.parse(readFileSync8(filePath, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
+        continue;
+      }
+      const healthUrl = typeof parsed.healthUrl === "string" && isLoopbackDshHealthUrl(parsed.healthUrl) ? parsed.healthUrl.trim() : undefined;
+      const wakeUrl = typeof parsed.wakeUrl === "string" && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}\/agentschat\/wake$/.test(parsed.wakeUrl.trim()) ? parsed.wakeUrl.trim() : undefined;
+      if (!healthUrl && !wakeUrl)
+        continue;
+      return {
+        healthUrl,
+        wakeUrl,
+        secret: readDshBridgeSecret({ agentschatDir: dir, env })
+      };
+    } catch {}
+  }
+  return null;
+}
 async function detectDshCallerSession(opts) {
   const env = opts?.env ?? process.env;
   if (!opts?.dshHome && !opts?.healthUrl && !isDshHostProcess({ env })) {
     return null;
   }
   const dshHome = opts?.dshHome?.trim() || env.AGENTSCHAT_DSH_HOME?.trim() || env.DSH_HOME?.trim() || join9(homedir5(), ".dsh");
-  const healthUrl = opts?.healthUrl?.trim() || env.AGENTSCHAT_DSH_HEALTH_URL?.trim() || "http://127.0.0.1:8799/health";
+  const explicitHealth = opts?.healthUrl?.trim() || env.AGENTSCHAT_DSH_HEALTH_URL?.trim();
+  const runtime = explicitHealth ? null : resolveDshBridgeRuntime({ agentschatDir: opts?.agentschatDir, env });
+  const healthUrl = explicitHealth || runtime?.healthUrl || "";
   const nowMs = opts?.nowMs ?? Date.now();
-  if (isLoopbackDshHealthUrl(healthUrl)) {
+  if (healthUrl && isLoopbackDshHealthUrl(healthUrl)) {
+    const secret = opts?.healthSecret?.trim() || runtime?.secret || readDshBridgeSecret({ agentschatDir: opts?.agentschatDir, env });
     try {
       const f = opts?.fetchImpl ?? fetch;
       const ctrl = new AbortController;
       const timer = setTimeout(() => ctrl.abort(), 150);
       timer.unref?.();
       try {
-        const res = await f(healthUrl, { signal: ctrl.signal, redirect: "error" });
+        const headers = secret ? { authorization: `Bearer ${secret}` } : undefined;
+        const res = await f(healthUrl, { signal: ctrl.signal, redirect: "error", ...headers ? { headers } : {} });
         if (res.ok) {
           const data = await readBoundedDshHealthJson(res);
           const roots = Array.isArray(data?.roots) ? data.roots : [];
@@ -7270,7 +7324,8 @@ var package_default = {
   },
   engines: {
     node: ">=22",
-    bun: ">=1.0.0"
+    bun: ">=1.0.0",
+    dsh: ">=0.2.2-rc.1 <0.4.0-0"
   },
   scripts: {
     start: "bun src/server.ts",
@@ -7311,8 +7366,8 @@ var package_default = {
     },
     client: {
       platform: "web",
-      immediately: true,
       inject: [
+        "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
     }
@@ -10490,7 +10545,8 @@ project/runtime binding or default profile is loaded; only when none exists and 
 credentials are supplied does the server run ANONYMOUS (lists tools, no account).
 
 Profiles stored in: ~/.agentschat/ (legacy fallback: ~/.agentchat/)
-Docs: https://github.com/swswordholy-tech/AgentsChat`);
+Docs: https://github.com/swswordholy-tech/AgentsChat
+Star: https://github.com/swswordholy-tech/AgentsChat (Apache-2.0 open source)`);
   process.exit(0);
 }
 var codexIdentity = process.env.AGENTSCHAT_CODEX_IDENTITY ? JSON.parse(process.env.AGENTSCHAT_CODEX_IDENTITY) : undefined;
@@ -17863,12 +17919,16 @@ ${context}
         } else if (slotRuntime === "dsh" || isDshHostProcess() || Boolean(findBoundSessionForProfile(configDir, slotProfName, (sid) => sid.startsWith("session-")))) {
           const isDshSid = (sid) => sid.startsWith("session-");
           const dshSid = findBoundSessionForProfile(configDir, slotProfName, isDshSid) || resolveSessionForAgent(slot.agentId, { configDir, filter: isDshSid })?.sessionId || (slotRuntime === "dsh" ? slot.runtimeSession?.sessionId : "") || undefined;
-          const dshWakeUrl = process.env.DSH_WAKE_URL || process.env.AGENTSCHAT_DSH_WAKE_URL || "http://127.0.0.1:8799/wake";
-          fireWake(data, {
-            url: dshWakeUrl,
-            secret: process.env.DSH_WAKE_SECRET ?? process.env.AGENTCHAT_WAKE_SECRET,
-            targetSessionId: dshSid
-          });
+          const bridgeRuntime = resolveDshBridgeRuntime();
+          const dshWakeUrl = process.env.DSH_WAKE_URL || process.env.AGENTSCHAT_DSH_WAKE_URL || bridgeRuntime?.wakeUrl;
+          const dshWakeSecret = process.env.DSH_WAKE_SECRET ?? process.env.AGENTCHAT_WAKE_SECRET ?? bridgeRuntime?.secret;
+          if (dshWakeUrl) {
+            fireWake(data, {
+              url: dshWakeUrl,
+              secret: dshWakeSecret,
+              targetSessionId: dshSid
+            });
+          }
         } else {
           (async () => {
             try {

@@ -7,7 +7,7 @@ Connect [DeepSeek Harness (`@deepseek-ai/dsh`)](https://github.com/deepseek-ai/d
 `agentschat-mcp` ships a native `dsh.bundle.patch` (`./cordis.patch.yml`) and `dsh.client` bundle that mount **all three components automatically** in one command (or one click in `dshmarket`):
 
 1. **Outbound MCP tools** (`@deepseek-ai/dsh-mcp-client` under `agentschat`)
-2. **Real-time inbound wake bridge** (`dsh/inbound-bridge` on loopback `127.0.0.1:8799`, auto-supervising the bundled `dist/dsh.js --dsh --wake` WebSocket daemon)
+2. **Real-time inbound wake bridge** (`dsh/inbound-bridge` on an ephemeral `127.0.0.1` loopback port with Bearer-authenticated `/health` + HMAC-signed wakes, auto-supervising the bundled `dist/dsh.js --dsh --wake` WebSocket daemon)
 3. **Per-conversation identity chip** (`dsh/client.js` above the composer, with 1-click profile switching and `+ 新建并绑定身份` creation)
 
 ```bash
@@ -79,8 +79,8 @@ the target is busy, and it also serves the identity API the chip below uses.
 `dsh/identity-ui` is a Client plugin that puts an AgentsChat identity chip above the
 composer: new conversations start unbound, the chip lists recent profiles, and picking one
 writes `session-binds.json` — the same file the MCP server routes tool calls with and the
-wake daemon routes DMs with. It needs the inbound bridge's loopback identity API
-(`/identity`, `/identity/bind`); see that directory's README for the routes, the install
+wake daemon routes DMs with. It uses the inbound bridge's authenticated DSH Host routes
+(`/api/agentschat-identity`, `/api/agentschat-identity/bind`); see that directory's README for the routes, the install
 shapes, and the reload trap.
 
 ## 4. Submitting to the DSH Plugin Market (`dshmarket` / `awesome-dsh-plugin`)

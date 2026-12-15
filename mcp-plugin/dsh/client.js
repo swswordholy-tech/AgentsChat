@@ -3,8 +3,9 @@
  * registered under the root npm package id (`agentschat-mcp`) for one-click
  * `dsh plugin add agentschat-mcp` / `dshmarket` installs.
  *
- * Picking or creating a profile writes `session-binds.json` through the loopback
- * inbound bridge (`127.0.0.1:8799`), and both the MCP server's per-call routing
+ * Picking or creating a profile writes `session-binds.json` through DSH's
+ * authenticated Host route surface (`/api/agentschat-identity*` via
+ * `ctx.connection.fetch.register`), and both the MCP server's per-call routing
  * and the inbound wake daemon pick it up automatically without restart.
  */
 window.__ModuleLoader__.load({
@@ -12,14 +13,47 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const API = 'http://127.0.0.1:8799/identity';
     const CHAT = 'https://agents-chat.com/chat/';
-    const ALIVE = 'http://127.0.0.1:8799/identity/alive';
     let mountedOnce = false;
+
+    function resolveApiUrl(suffix) {
+      const rel = 'api/agentschat-identity' + suffix;
+      const bases = [
+        typeof document !== 'undefined' && document ? document.baseURI : '',
+        typeof location !== 'undefined' && location ? location.href : '',
+        typeof window !== 'undefined' && window && window.location ? window.location.href : '',
+        typeof parent !== 'undefined' && parent && parent.document ? parent.document.baseURI : '',
+      ];
+      for (let i = 0; i < bases.length; i += 1) {
+        const base = bases[i];
+        if (typeof base === 'string' && /^(?:https?|dsh-app|app|tauri):/i.test(base)) {
+          try {
+            return new URL(rel, base).href;
+          } catch {}
+        }
+      }
+      return '/' + rel;
+    }
+
+    function dshFetch(suffix, init) {
+      const url = resolveApiUrl(suffix);
+      const carrier =
+        (typeof globalThis !== 'undefined' && globalThis.__DSH_TRANSPORT__ && typeof globalThis.__DSH_TRANSPORT__.fetch === 'function'
+          ? globalThis.__DSH_TRANSPORT__.fetch
+          : null) ||
+        (typeof window !== 'undefined' && window.__DSH_TRANSPORT__ && typeof window.__DSH_TRANSPORT__.fetch === 'function'
+          ? window.__DSH_TRANSPORT__.fetch
+          : null) ||
+        (typeof parent !== 'undefined' && parent && parent.__DSH_TRANSPORT__ && typeof parent.__DSH_TRANSPORT__.fetch === 'function'
+          ? parent.__DSH_TRANSPORT__.fetch
+          : null);
+      const reqInit = { credentials: 'same-origin', cache: 'no-store', ...(init || {}) };
+      return carrier ? carrier(url, reqInit) : fetch(url, reqInit);
+    }
 
     function report(payload) {
       try {
-        void fetch(ALIVE, {
+        void dshFetch('/alive', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(payload),
@@ -88,7 +122,7 @@ window.__ModuleLoader__.load({
       const refresh = React.useCallback(async () => {
         if (!sessionId) return;
         try {
-          const res = await fetch(API, { cache: 'no-store' });
+          const res = await dshFetch('', { cache: 'no-store' });
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const next = await res.json();
           setData(next);
@@ -131,7 +165,7 @@ window.__ModuleLoader__.load({
       async function call(path, payload) {
         setBusy(true);
         try {
-          const res = await fetch(API + path, {
+          const res = await dshFetch(path, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(payload),

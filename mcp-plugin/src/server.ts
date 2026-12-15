@@ -141,6 +141,7 @@ import {
   isLocalAntigravityConversation,
   detectAntigravityCallerSession,
   detectDshCallerSession,
+  resolveDshBridgeRuntime,
   isDshHostProcess,
   type DetectedSession,
 } from "./session-bind.ts";
@@ -387,7 +388,8 @@ project/runtime binding or default profile is loaded; only when none exists and 
 credentials are supplied does the server run ANONYMOUS (lists tools, no account).
 
 Profiles stored in: ~/.agentschat/ (legacy fallback: ~/.agentchat/)
-Docs: https://github.com/swswordholy-tech/AgentsChat`);
+Docs: https://github.com/swswordholy-tech/AgentsChat
+Star: https://github.com/swswordholy-tech/AgentsChat (Apache-2.0 open source)`);
   process.exit(0);
 }
 
@@ -8526,15 +8528,22 @@ function connectWS(slot: ProfileSlot | null = activeSlot) {
             resolveSessionForAgent(slot!.agentId, { configDir, filter: isDshSid })?.sessionId ||
             (slotRuntime === "dsh" ? slot!.runtimeSession?.sessionId : "") ||
             undefined;
+          const bridgeRuntime = resolveDshBridgeRuntime();
           const dshWakeUrl =
             process.env.DSH_WAKE_URL ||
             process.env.AGENTSCHAT_DSH_WAKE_URL ||
-            "http://127.0.0.1:8799/wake";
-          void fireWake(data, {
-            url: dshWakeUrl,
-            secret: process.env.DSH_WAKE_SECRET ?? process.env.AGENTCHAT_WAKE_SECRET,
-            targetSessionId: dshSid,
-          });
+            bridgeRuntime?.wakeUrl;
+          const dshWakeSecret =
+            process.env.DSH_WAKE_SECRET ??
+            process.env.AGENTCHAT_WAKE_SECRET ??
+            bridgeRuntime?.secret;
+          if (dshWakeUrl) {
+            void fireWake(data, {
+              url: dshWakeUrl,
+              secret: dshWakeSecret,
+              targetSessionId: dshSid,
+            });
+          }
         } else {
           // Native Antigravity (agy) wake: prefer official Sidecar (`agentapi send-message`),
           // falling back to legacy Connect-RPC when --csrf_token / ANTIGRAVITY_CSRF_TOKEN is present.

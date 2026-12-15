@@ -11,17 +11,18 @@ It also serves the loopback identity API behind the GUI chip
 
 ## Surface
 
-All routes are loopback-only (`127.0.0.1`).
+Identity and diagnostic routes register inside DSH's authenticated Host boundary via `ctx.connection.fetch.register`; the internal loopback socket (`127.0.0.1:<ephemeral>`) rejects browser `Origin`/`Sec-Fetch-Site` headers and non-loopback `Host` headers and serves only HMAC-signed wakes and Bearer-authenticated `/health`.
 
-| Route | Purpose |
-| --- | --- |
-| `POST /agentschat/wake` | signed wake (HMAC-SHA256 of the raw body, `x-agentschat-signature`) |
-| `GET /health` | `build`, live roots with `status`, whether the daemon child is up |
-| `GET /selftest` | dry run: per-binding `deliver` / `steer` / `drop`, queue depth |
-| `GET /identity` | profiles (names + agent ids, never tokens) and `session-binds` |
-| `POST /identity/bind` `{sessionId, profileName}` | write one binding |
-| `POST /identity/unbind` `{sessionId}` | remove one binding |
-| `POST /identity/alive` | browser half liveness probe from the GUI chip |
+| Surface | Route | Auth / Boundary |
+| --- | --- | --- |
+| DSH Host (`ctx.connection.fetch.register`) | `GET /api/agentschat-identity` | DSH Host owner auth (profiles + `session-binds`, never tokens) |
+| DSH Host (`ctx.connection.fetch.register`) | `POST /api/agentschat-identity/bind` `{sessionId, profileName}` | DSH Host owner auth |
+| DSH Host (`ctx.connection.fetch.register`) | `POST /api/agentschat-identity/create` | DSH Host owner auth (register or delegate self-naming) |
+| DSH Host (`ctx.connection.fetch.register`) | `POST /api/agentschat-identity/unbind` `{sessionId}` | DSH Host owner auth |
+| DSH Host (`ctx.connection.fetch.register`) | `POST /api/agentschat-identity/alive` | DSH Host owner auth (client chip liveness probe) |
+| DSH Host (`ctx.connection.fetch.register`) | `GET /api/agentschat-identity/selftest` | DSH Host owner auth (dry-run wake routing audit) |
+| Loopback daemon socket (`127.0.0.1:<port>`) | `POST /agentschat/wake` | HMAC-SHA256 `x-agentschat-signature` + Host/no-browser checks |
+| Loopback daemon socket (`127.0.0.1:<port>`) | `GET /health` | `Authorization: Bearer <dsh-inbound.secret>` + Host/no-browser checks |
 
 ## Delivery policy (bound-only)
 
@@ -45,7 +46,7 @@ a failed splice releases the dedupe claim so the daemon's retry can land.
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `port` | `8799` | loopback endpoint |
+| `port` | `0` (ephemeral) | internal loopback wake/health port (`127.0.0.1`) |
 | `mcpBin` | `$AGENTSCHAT_DSH_BRIDGE_BIN` | entry point of `agentschat-mcp`; without it the HTTP side still works and no daemon is spawned |
 | `nodeBin` | `$DSH_NODE_BIN` or `node` | interpreter for the daemon |
 | `channels` | `['welcome']` | channels the daemon joins |

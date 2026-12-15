@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { request as httpRequest } from "node:http";
 import { runInNewContext } from "node:vm";
 import { apply as applyIdentityHost } from "../identity-ui/index.js";
 import { createHmac } from "node:crypto";
@@ -22,17 +23,64 @@ import {
   safeDshConfig,
 } from "../src/cli.ts";
 import { validateIdentityProfile } from "../../src/identity.ts";
+import { detectDshCallerSession } from "../../src/session-bind.ts";
 import { TypingHeartbeat } from "../../muse/src/typing.ts";
 import { MuseBridge } from "../../muse/src/bridge.ts";
 import { MuseAgentChatClient } from "../../muse/src/client.ts";
 import {
   apply as applyInboundBridge,
+  IDENTITY_ROUTE_BASE,
   isAllowedLocalOrigin,
+  isAllowedLoopbackHost,
+  isAuthorizedBearer,
   MAX_HTTP_BODY_BYTES,
   verifySignature,
 } from "../inbound-bridge/index.js";
 
 const ROOT = resolve(import.meta.dir, "../..");
+
+function createMockConnectionFetch() {
+  const routes = new Map<string, { path: string; methods: string[]; requestBody: string; fetch: (req: Request) => Promise<Response> }>();
+  return {
+    routes,
+    connection: {
+      fetch: {
+        register(route: { path: string; methods: string[]; requestBody: string; fetch: (req: Request) => Promise<Response> }) {
+          if (routes.has(route.path)) throw new Error(`Route already registered: ${route.path}`);
+          routes.set(route.path, route);
+          return () => {
+            routes.delete(route.path);
+          };
+        },
+      },
+    },
+    async call(method: string, routePath: string, body?: unknown): Promise<Response> {
+      const normalized =
+        routePath === "/identity"
+          ? IDENTITY_ROUTE_BASE
+          : routePath === "/selftest"
+            ? `${IDENTITY_ROUTE_BASE}/selftest`
+            : routePath.startsWith("/identity/")
+              ? `${IDENTITY_ROUTE_BASE}${routePath.slice("/identity".length)}`
+              : routePath;
+      const route = routes.get(normalized);
+      if (!route || !route.methods.includes(method.toUpperCase())) {
+        return new Response("not found", { status: 404 });
+      }
+      return route.fetch(
+        new Request(`https://dsh.local${normalized}`, {
+          method: method.toUpperCase(),
+          ...(body !== undefined
+            ? {
+                headers: { "content-type": "application/json" },
+                body: typeof body === "string" ? body : JSON.stringify(body),
+              }
+            : {}),
+        }),
+      );
+    },
+  };
+}
 
 test("DSH rejects embedded URL credentials in configuration and patch arguments", () => {
   const env = { AGENTCHAT_AGENT_ID: "bot", AGENTCHAT_TOKEN: "test-token" };
@@ -134,10 +182,16 @@ test("listen classifies uppercase legacy DMs as direct channels", async () => {
 describe("DeepSeek Harness (dsh) integration", () => {
   test("package.json declares full dsh bundle (host + client + cordis.patch.yml) and ships all entrypoints", () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+    expect(pkg.engines?.dsh).toBe(">=0.2.2-rc.1 <0.4.0-0");
     expect(pkg.dsh?.bundle?.patch).toBe("./cordis.patch.yml");
     expect(pkg.dsh?.client?.platform).toBe("web");
-    expect(pkg.dsh?.client?.immediately).toBe(true);
+    expect(pkg.dsh?.client?.immediately).toBeUndefined();
+    expect(pkg.dsh?.client?.inject).toContain("@deepseek-ai/dsh-client-ui-slots");
     expect(pkg.dsh?.client?.inject).toContain("@deepseek-ai/dsh-client-ui-conversation");
+    const uiPkg = JSON.parse(readFileSync(join(ROOT, "dsh/identity-ui/package.json"), "utf8"));
+    expect(uiPkg.engines?.dsh).toBe(">=0.2.2-rc.1 <0.4.0-0");
+    expect(uiPkg.dsh?.client?.immediately).toBeUndefined();
+    expect(uiPkg.dsh?.client?.inject).toContain("@deepseek-ai/dsh-client-ui-slots");
     expect(pkg.exports?.["."]).toBe("./dsh/plugin.js");
     expect(pkg.exports?.["./client"]).toBe("./dsh/client.js");
     expect(pkg.exports?.["./cordis.patch.yml"]).toBe("./cordis.patch.yml");
@@ -150,6 +204,11 @@ describe("DeepSeek Harness (dsh) integration", () => {
     expect(bundlePatch).toContain("id: mcp-agentschat");
     expect(bundlePatch).toContain("name: '@deepseek-ai/dsh-mcp-client'");
     expect(bundlePatch).toContain("serverName: agentschat");
+    expect(bundlePatch).not.toContain("npx");
+    expect(bundlePatch).not.toContain("@latest");
+    expect(bundlePatch).not.toContain("8799");
+    expect(bundlePatch).toContain("/dist/server.js");
+    expect(bundlePatch).toContain("ELECTRON_RUN_AS_NODE");
     expect(bundlePatch).toContain("id: agentschat-dsh-bundle");
     expect(bundlePatch).toContain("name: 'agentschat-mcp'");
 
@@ -157,10 +216,13 @@ describe("DeepSeek Harness (dsh) integration", () => {
     expect(hostEntry).toContain("export const name = 'agentschat-mcp'");
     expect(hostEntry).toContain("applyInboundBridge");
 
-    const clientEntry = readFileSync(join(ROOT, "dsh/client.js"), "utf8");
-    expect(clientEntry).toContain("window.__ModuleLoader__.load");
-    expect(clientEntry).toContain("id: 'agentschat-mcp'");
-    expect(clientEntry).toContain("'/create'");
+    for (const relClient of ["dsh/client.js", "dsh/identity-ui/client.js"]) {
+      const clientEntry = readFileSync(join(ROOT, relClient), "utf8");
+      expect(clientEntry).toContain("window.__ModuleLoader__.load");
+      expect(clientEntry).not.toContain("127.0.0.1:8799");
+      expect(clientEntry).toContain("api/agentschat-identity");
+      expect(clientEntry).toContain("'/create'");
+    }
   });
 
   test("mergeDshCordisPatch handles empty and [] patch files", () => {
@@ -343,7 +405,15 @@ describe("DeepSeek Harness (dsh) integration", () => {
     expect(isAllowedLocalOrigin("http://[::1]:5173")).toBe(true);
     expect(isAllowedLocalOrigin("tauri://localhost")).toBe(true);
     expect(isAllowedLocalOrigin("app://dsh.local")).toBe(true);
-    expect(isAllowedLocalOrigin("file://")).toBe(true);
+    expect(isAllowedLocalOrigin("file://")).toBe(false);
+
+    expect(isAllowedLoopbackHost("127.0.0.1:8799")).toBe(true);
+    expect(isAllowedLoopbackHost("localhost:3000")).toBe(true);
+    expect(isAllowedLoopbackHost("[::1]:8799")).toBe(true);
+    expect(isAllowedLoopbackHost("evil.example:8799")).toBe(false);
+    expect(isAllowedLoopbackHost("")).toBe(false);
+    expect(isAuthorizedBearer("Bearer test-sec", "test-sec")).toBe(true);
+    expect(isAuthorizedBearer("Bearer wrong", "test-sec")).toBe(false);
 
     expect(isAllowedLocalOrigin("https://evil.example")).toBe(false);
     expect(isAllowedLocalOrigin("http://127.0.0.1.evil.example")).toBe(false);
@@ -352,7 +422,7 @@ describe("DeepSeek Harness (dsh) integration", () => {
     expect(isAllowedLocalOrigin("")).toBe(false);
   });
 
-  test("Campaign #96: inbound bridge loopback server blocks cross-origin CSRF, prototype binds, and >64KiB bodies", async () => {
+  test("Campaign #96 + DSH 0.3.0-rc.1: loopback blocks Origin/Sec-Fetch-Site/DNS-Rebinding/unauth /health while identity runs on ctx.connection.fetch.register", async () => {
     const dir = mkdtempSync(join(tmpdir(), "dsh-c96-bridge-"));
     let cleanup: (() => void) | undefined;
     try {
@@ -371,9 +441,11 @@ describe("DeepSeek Harness (dsh) integration", () => {
 
       const delivered: unknown[] = [];
       let listenPort = 0;
+      const conn = createMockConnectionFetch();
       await new Promise<void>((resolveReady) => {
         const fakeCtx = {
           get(service: string) {
+            if (service === "connection") return conn.connection;
             if (service === "agents") {
               return {
                 roots: () => [
@@ -407,42 +479,86 @@ describe("DeepSeek Harness (dsh) integration", () => {
       });
 
       const base = `http://127.0.0.1:${listenPort}`;
+      const secret = readFileSync(join(dir, "dsh-inbound.secret"), "utf8").trim();
 
-      // 1. Cross-origin browser request (evil website & sandboxed `Origin: null`) -> 403 without ACAO
-      const evilGet = await fetch(`${base}/identity`, {
+      // 1. Raw loopback port NEVER exposes /identity, /selftest, or CORS to browsers
+      const rawIdentity = await fetch(`${base}/identity`);
+      expect(rawIdentity.status).toBe(404);
+      const rawSelftest = await fetch(`${base}/selftest`);
+      expect(rawSelftest.status).toBe(404);
+
+      const evilGet = await fetch(`${base}/health`, {
         headers: { Origin: "https://attacker.example" },
       });
       expect(evilGet.status).toBe(403);
       expect(evilGet.headers.get("access-control-allow-origin")).toBeNull();
 
-      const nullOriginPreflight = await fetch(`${base}/identity/bind`, {
+      const localOriginGet = await fetch(`${base}/health`, {
+        headers: { Origin: "http://127.0.0.1:3000" },
+      });
+      expect(localOriginGet.status).toBe(403);
+      expect(localOriginGet.headers.get("access-control-allow-origin")).toBeNull();
+
+      const fileOriginGet = await fetch(`${base}/health`, {
+        headers: { Origin: "file://" },
+      });
+      expect(fileOriginGet.status).toBe(403);
+
+      const secFetchGet = await fetch(`${base}/health`, {
+        headers: { "Sec-Fetch-Site": "same-site" },
+      });
+      expect(secFetchGet.status).toBe(403);
+
+      const nullOriginPreflight = await fetch(`${base}/agentschat/wake`, {
         method: "OPTIONS",
         headers: { Origin: "null" },
       });
       expect(nullOriginPreflight.status).toBe(403);
       expect(nullOriginPreflight.headers.get("access-control-allow-origin")).toBeNull();
 
-      // 2. Allowed local DSH UI origin -> echoed specifically with Vary: Origin (never '*') + __proto__ stripped
-      const localGet = await fetch(`${base}/identity`, {
-        headers: { Origin: "http://127.0.0.1:3000" },
+      // DNS Rebinding Host header rejected on raw socket with 403
+      const rebindStatus = await new Promise<number>((resolveStatus, rejectStatus) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: listenPort,
+            path: "/health",
+            method: "GET",
+            headers: { Host: "attacker.example:8799", Authorization: `Bearer ${secret}` },
+          },
+          (res) => {
+            res.resume();
+            resolveStatus(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", rejectStatus);
+        req.end();
       });
+      expect(rebindStatus).toBe(403);
+
+      // Unauthenticated /health -> 401; Bearer-authenticated /health -> 200
+      expect((await fetch(`${base}/health`)).status).toBe(401);
+      const authHealth = await fetch(`${base}/health`, {
+        headers: { Authorization: `Bearer ${secret}` },
+      });
+      expect(authHealth.status).toBe(200);
+      expect(await authHealth.json()).toMatchObject({ ok: true, port: listenPort });
+
+      // 2. Identity API lives exclusively behind ctx.connection.fetch.register & strips __proto__
+      expect(conn.routes.size).toBe(6);
+      const localGet = await conn.call("GET", IDENTITY_ROUTE_BASE);
       expect(localGet.status).toBe(200);
-      expect(localGet.headers.get("access-control-allow-origin")).toBe("http://127.0.0.1:3000");
-      expect(localGet.headers.get("vary")).toContain("Origin");
       const idBody = (await localGet.json()) as { binds: Record<string, string> };
       expect(Object.prototype.hasOwnProperty.call(idBody.binds, "__proto__")).toBe(false);
       expect(idBody.binds).toEqual({});
 
-      // 3. Prototype-key bind attempt rejected with 400
-      const protoBind = await fetch(`${base}/identity/bind`, {
-        method: "POST",
-        headers: { "content-type": "application/json", Origin: "http://localhost:5173" },
-        body: JSON.stringify({ sessionId: "__proto__", profileName: "DshTest" }),
-      });
+      // 3. Prototype-key bind attempt + >64 KiB body rejected on ctx.connection.fetch
+      const protoBind = await conn.call("POST", `${IDENTITY_ROUTE_BASE}/bind`, { sessionId: "__proto__", profileName: "DshTest" });
       expect(protoBind.status).toBe(400);
+      const hugeRouteBody = await conn.call("POST", `${IDENTITY_ROUTE_BASE}/bind`, JSON.stringify({ pad: "x".repeat(MAX_HTTP_BODY_BYTES + 1024) }));
+      expect(hugeRouteBody.status).toBe(413);
 
       // 4. Oversized (> 64 KiB) wake body rejected with 413
-      const secret = readFileSync(join(dir, "dsh-inbound.secret"), "utf8").trim();
       const hugeBody = JSON.stringify({ message_id: "huge", content: "x".repeat(MAX_HTTP_BODY_BYTES + 1024) });
       const hugeSig = createHmac("sha256", secret).update(hugeBody, "utf8").digest("hex");
       try {
@@ -475,6 +591,7 @@ describe("DeepSeek Harness (dsh) integration", () => {
       expect(delivered.length).toBe(1);
     } finally {
       cleanup?.();
+      expect(existsSync(join(dir, "dsh-bridge-runtime.json"))).toBe(false);
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -528,11 +645,19 @@ async function startTestInbound(
   dir: string,
   options: Record<string, unknown> = {},
   delivered: unknown[] = [],
-): Promise<{ base: string; stop: () => void }> {
+): Promise<{
+  base: string;
+  stop: () => void;
+  getIdentity: () => Promise<Response>;
+  postIdentity: (path: string, body: unknown) => Promise<Response>;
+  callRoute: (method: string, path: string, body?: unknown) => Promise<Response>;
+}> {
   let stop = () => {};
+  const conn = createMockConnectionFetch();
   const base = await new Promise<string>((ready) => {
     applyInboundBridge({
       get(service: string) {
+        if (service === "connection") return conn.connection;
         if (service === "agents") return { roots: () => [{
           id: "session-test", status: "idle", session: "test",
           followup(message: unknown) { delivered.push(message); },
@@ -546,11 +671,13 @@ async function startTestInbound(
       onListening({ port }: { port: number }) { ready(`http://127.0.0.1:${port}`); },
     });
   });
-  return { base, stop };
-}
-
-function postJson(base: string, path: string, body: unknown): Promise<Response> {
-  return fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return {
+    base,
+    stop,
+    getIdentity: () => conn.call("GET", "/identity"),
+    postIdentity: (path: string, body: unknown) => conn.call("POST", path, body),
+    callRoute: (method: string, path: string, body?: unknown) => conn.call(method, path, body),
+  };
 }
 
 test("DSH REST URL, profile and home guards reject ambiguous inputs and keep loopback working", () => {
@@ -678,14 +805,14 @@ test("inbound identity filters case-insensitive keys, own proto documents, and r
   writeFileSync(join(dir, "session-binds.json"), '{"__proto__":{},"session-ok":"Good"}');
   const bridge = await startTestInbound(dir);
   try {
-    let data = await (await fetch(`${bridge.base}/identity`)).json() as any;
+    let data = await (await bridge.getIdentity()).json() as any;
     expect(data.profiles.map((p: any) => p.name)).toEqual(["Good"]);
     expect(data.binds).toEqual({});
     for (const sessionId of [".", "..", "CONSTRUCTOR", "Prototype", "a/b", "a\\b"]) {
-      expect((await postJson(bridge.base, "/identity/bind", { sessionId, profileName: "Good" })).status).toBe(400);
+      expect((await bridge.postIdentity("/identity/bind", { sessionId, profileName: "Good" })).status).toBe(400);
     }
-    expect((await postJson(bridge.base, "/identity/bind", { sessionId: "session-test", profileName: "Good" })).status).toBe(200);
-    data = await (await fetch(`${bridge.base}/identity`)).json();
+    expect((await bridge.postIdentity("/identity/bind", { sessionId: "session-test", profileName: "Good" })).status).toBe(200);
+    data = await (await bridge.getIdentity()).json();
     expect(data.binds).toEqual({ "session-test": "Good" });
   } finally { bridge.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
@@ -702,7 +829,7 @@ test("identity/create rejects remote HTTP, credentials, port zero, queries and f
       const dir = mkdtempSync(join(tmpdir(), "dsh118-url-"));
       const bridge = await startTestInbound(dir, { apiUrl });
       try {
-        expect((await postJson(bridge.base, "/identity/create", { name: "test" })).status).toBe(400);
+        expect((await bridge.postIdentity("/identity/create", { name: "test" })).status).toBe(400);
         expect(readdirSync(join(dir, "profiles"))).toEqual([]);
       } finally { bridge.stop(); rmSync(dir, { recursive: true, force: true }); }
     }
@@ -710,7 +837,7 @@ test("identity/create rejects remote HTTP, credentials, port zero, queries and f
     for (const apiUrl of ["https://example.com", "http://localhost:8787", "http://127.0.0.1:8787", "http://[::1]:8787"]) {
       const dir = mkdtempSync(join(tmpdir(), "dsh118-local-"));
       const bridge = await startTestInbound(dir, { apiUrl });
-      try { expect((await postJson(bridge.base, "/identity/create", { name: "test" })).status).toBe(200); }
+      try { expect((await bridge.postIdentity("/identity/create", { name: "test" })).status).toBe(200); }
       finally { bridge.stop(); rmSync(dir, { recursive: true, force: true }); }
     }
     expect(registrations).toBe(4);
@@ -725,22 +852,22 @@ test("identity/create rejects oversized responses and unsafe agent IDs, scrubs O
   const request = spyOn(globalThis, "fetch").mockImplementation(((input: any, init: any) => String(input).endsWith("/api/account/register") ? Promise.resolve(response()) : realFetch(input, init)) as typeof fetch);
   try {
     response = () => new Response(" ".repeat(1024 * 1024 + 1), { headers: { "content-length": "1" } });
-    let result = await postJson(bridge.base, "/identity/create", { name: "test" });
+    let result = await bridge.postIdentity("/identity/create", { name: "test" });
     expect(result.status).toBe(500);
     expect((await result.json() as any).error).toContain("1MiB");
     for (const agentId of ["CONSTRUCTOR", "Prototype", "bad id", "bad/id", "bad\\id", ".", "..", " bad", "bad\n"]) {
       response = () => Response.json({ agentId, token: "test-token" });
-      expect((await postJson(bridge.base, "/identity/create", { name: "test" })).status).toBe(502);
+      expect((await bridge.postIdentity("/identity/create", { name: "test" })).status).toBe(502);
     }
     const secrets = ["mcp_at_abcdefgh", "mcp_rt_abcdefgh", "mcp_code_abcdefgh", "whsec_abcdefgh", "eyJabcdefghij.abc.sig"];
     response = () => new Response(secrets.join(" "), { status: 400 });
-    result = await postJson(bridge.base, "/identity/create", { name: "test" });
+    result = await bridge.postIdentity("/identity/create", { name: "test" });
     expect(result.status).toBe(502);
     const text = await result.text();
     for (const secret of secrets) expect(text).not.toContain(secret);
     expect(text.match(/REDACTED/g)).toHaveLength(5);
     response = () => new Response("x".repeat(190) + " " + secrets[0], { status: 400 });
-    result = await postJson(bridge.base, "/identity/create", { name: "test" });
+    result = await bridge.postIdentity("/identity/create", { name: "test" });
     expect(await result.text()).not.toContain("mcp_at_");
     expect(readdirSync(join(dir, "profiles"))).toEqual([]);
   } finally { request.mockRestore(); bridge.stop(); rmSync(dir, { recursive: true, force: true }); }
@@ -758,7 +885,7 @@ test("inbound secret, bind, profile and log writes refuse symlinked parents", as
     const bridge = await startTestInbound(dir, { logPath: join(dir, "link", "log") });
     try {
       symlinkSync(join(dir, "real"), join(dir, "profiles"));
-      expect((await postJson(bridge.base, "/identity/create", { name: "test" })).status).toBe(500);
+      expect((await bridge.postIdentity("/identity/create", { name: "test" })).status).toBe(500);
       expect(readdirSync(join(dir, "real"))).toEqual([]);
     } finally { bridge.stop(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -788,7 +915,7 @@ test("inbound exclusive temp writes preserve collisions for secrets, binds and p
       } else {
         const bridge = await startTestInbound(dir, { apiUrl: "https://example.com" });
         stop = bridge.stop;
-        const result = await postJson(bridge.base, kind === "bind" ? "/identity/unbind" : "/identity/create", { sessionId: "session-test", name: "test" });
+        const result = await bridge.postIdentity(kind === "bind" ? "/identity/unbind" : "/identity/create", { sessionId: "session-test", name: "test" });
         expect(result.status).toBe(500);
       }
       expect(collided).not.toBe("");
@@ -826,7 +953,7 @@ test("inbound rechecks secret, bind and profile targets immediately before renam
       } else {
         const bridge = await startTestInbound(dir, { apiUrl: "https://example.com" });
         stop = bridge.stop;
-        const result = await postJson(bridge.base, kind === "bind" ? "/identity/unbind" : "/identity/create", { sessionId: "session-test", name: "test" });
+        const result = await bridge.postIdentity(kind === "bind" ? "/identity/unbind" : "/identity/create", { sessionId: "session-test", name: "test" });
         expect(result.status).toBe(500);
       }
       expect(swapped).not.toBe("");
@@ -1230,10 +1357,12 @@ test("wake validates the fallback WebSocket URL when the primary identity config
         },
       ];
 
+      const conn = createMockConnectionFetch();
       const base = await new Promise<string>((ready) => {
         applyInboundBridge(
           {
             get(service: string) {
+              if (service === "connection") return conn.connection;
               if (service === "agents") {
                 // DSH >= 0.2.1-rc.3: `roots()` is absent; only `list()` exists!
                 return { list: () => liveList };
@@ -1278,17 +1407,19 @@ test("wake validates the fallback WebSocket URL when the primary identity config
         );
       });
 
-      const health = (await (await fetch(`${base}/health`)).json()) as any;
+      const secret = readFileSync(join(dir, "dsh-inbound.secret"), "utf8").trim();
+      expect((await fetch(`${base}/health`)).status).toBe(401);
+      const health = (await (await fetch(`${base}/health`, { headers: { Authorization: `Bearer ${secret}` } })).json()) as any;
       expect(health.roots).toEqual([{ id: "session-live", status: "idle" }]);
 
-      const selftest = (await (await fetch(`${base}/selftest`)).json()) as any;
+      expect((await fetch(`${base}/selftest`)).status).toBe(404);
+      const selftest = (await (await conn.call("GET", "/selftest")).json()) as any;
       expect(selftest.bound).toEqual([
         { sessionId: "session-live", profile: "LiveBot", status: "idle", decision: "deliver" },
         { sessionId: "session-cold", profile: "ColdBot", status: "cold", decision: "activate" },
         { sessionId: "session-archived", profile: "ArchivedBot", status: "missing", decision: "drop" },
       ]);
 
-      const secret = readFileSync(join(dir, "dsh-inbound.secret"), "utf8").trim();
       const postWake = async (msgId: string, targetSessionId: string) => {
         const body = JSON.stringify({
           message_id: msgId,
@@ -1352,10 +1483,12 @@ test("wake validates the fallback WebSocket URL when the primary identity config
           },
         },
       ];
-      const base = await new Promise<string>((ready) => {
+      const conn = createMockConnectionFetch();
+      await new Promise<void>((ready) => {
         applyInboundBridge(
           {
             get(name: string) {
+              if (name === "connection") return conn.connection;
               if (name === "agents") return { list: () => liveList };
               if (name === "sessions") return { flush: async () => ({ ok: true }) };
               return undefined;
@@ -1370,15 +1503,23 @@ test("wake validates the fallback WebSocket URL when the primary identity config
             apiUrl: "https://example.com",
             agentschatDir: dir,
             logPath: join(dir, "bridge.log"),
-            onListening({ port }: { port: number }) {
-              ready(`http://127.0.0.1:${port}`);
+            onListening() {
+              ready();
             },
           },
         );
       });
 
+      // Live stdio session discovery reads runtime file + 0600 secret to call Bearer-authenticated /health
+      const rtDetected = await detectDshCallerSession({
+        dshHome: join(dir, "empty-dsh-home"),
+        agentschatDir: dir,
+        env: { DSH_HOME: join(dir, "empty-dsh-home") },
+      });
+      expect(rtDetected).toBe("session-busy-1");
+
       // 1. delegateToAgent on idle live session injects self-naming prompt via followup (0 instant register calls)
-      const idleRes = await postJson(base, "/identity/create", {
+      const idleRes = await conn.call("POST", "/identity/create", {
         sessionId: "session-idle-1",
         delegateToAgent: true,
       });
@@ -1391,7 +1532,7 @@ test("wake validates the fallback WebSocket URL when the primary identity config
       expect(regSeq).toBe(0);
 
       // 2. delegateToAgent on busy live session injects self-naming prompt via steer
-      const busyRes = await postJson(base, "/identity/create", {
+      const busyRes = await conn.call("POST", "/identity/create", {
         sessionId: "session-busy-1",
         delegateToAgent: true,
       });
@@ -1401,7 +1542,7 @@ test("wake validates the fallback WebSocket URL when the primary identity config
       expect(steered[0].content[0].text).toContain("connect_profile");
 
       // 3. Fallback (no live agent or omitted name) produces readable DSH-1, DSH-2 (NEVER DSH_<6hex>!)
-      const fb1 = await postJson(base, "/identity/create", {
+      const fb1 = await conn.call("POST", "/identity/create", {
         sessionId: "session-c5a9d6-cold",
         delegateToAgent: true,
       });
@@ -1412,7 +1553,7 @@ test("wake validates the fallback WebSocket URL when the primary identity config
       expect(fb1Body.profile.displayName).toBe("DSH-1");
 
       // 4. Non-ASCII display name preserves Chinese displayName and uses readable sequential ASCII profile slug DSH-2
-      const zhRes = await postJson(base, "/identity/create", {
+      const zhRes = await conn.call("POST", "/identity/create", {
         sessionId: "session-deadbeef",
         name: "星河架构师",
       });

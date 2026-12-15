@@ -89,16 +89,44 @@ const WAKE_PATH = '/agentschat/wake';
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const LOCAL_HTTP_ORIGIN_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|(?:tauri|dsh|dsh-app)\.localhost|\[::1\])(?::(\d{1,5}))?$/i;
 const LOCAL_SCHEME_ORIGIN_RE = /^(?:app|tauri|dsh|dsh-app):\/\/[a-z0-9._-]+(?::(\d{1,5}))?$/i;
+const LOOPBACK_HOST_HEADER_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i;
+export const IDENTITY_ROUTE_BASE = '/api/agentschat-identity';
 let inboundTmpSeq = 0;
 
 /**
- * Only local DSH UI origins (loopback HTTP/HTTPS or desktop webview schemes)
- * may call this loopback bridge from a browser. External websites and
- * sandboxed `Origin: null` frames are rejected to prevent drive-by CSRF.
+ * Strict Host header validation for the internal loopback wake/health socket
+ * to defeat DNS Rebinding from any browser page or forged Host header.
+ */
+export function isAllowedLoopbackHost(rawHost) {
+  if (typeof rawHost !== 'string' || rawHost.length === 0 || rawHost.length > 128) return false;
+  const match = LOOPBACK_HOST_HEADER_RE.exec(rawHost.trim());
+  if (!match) return false;
+  if (match[1] !== undefined) {
+    const p = Number(match[1]);
+    if (!Number.isInteger(p) || p < 1 || p > 65535) return false;
+  }
+  return true;
+}
+
+/**
+ * Verify `Authorization: Bearer <secret>` in constant time against the
+ * 0600 shared bridge secret (`~/.agentschat/dsh-inbound.secret`).
+ */
+export function isAuthorizedBearer(authHeader, secret) {
+  if (typeof secret !== 'string' || secret.length === 0 || typeof authHeader !== 'string') return false;
+  const m = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
+  if (!m) return false;
+  const received = Buffer.from(m[1], 'utf8');
+  const expected = Buffer.from(secret, 'utf8');
+  return received.length === expected.length && timingSafeEqual(received, expected);
+}
+
+/**
+ * Allowed local DSH UI origins (loopback HTTP/HTTPS or desktop webview schemes).
+ * External websites, `file://`, and sandboxed `Origin: null` frames are rejected.
  */
 export function isAllowedLocalOrigin(origin) {
   if (typeof origin !== 'string' || origin.length === 0 || origin.length > 128) return false;
-  if (origin === 'file://') return true;
   const httpMatch = LOCAL_HTTP_ORIGIN_RE.exec(origin);
   if (httpMatch) {
     if (httpMatch[1] !== undefined) {
@@ -470,14 +498,17 @@ function renderInbound(payload) {
 }
 
 export function apply(ctx, config = {}) {
-  const rawPort = Number(config.port ?? 8799);
-  const requestedPort = Number.isInteger(rawPort) && rawPort >= 0 && rawPort <= 65535 ? rawPort : 8799;
+  const hasExplicitPort = config.port !== undefined && config.port !== null && config.port !== '';
+  const rawPort = hasExplicitPort ? Number(config.port) : 0;
+  const requestedPort = Number.isInteger(rawPort) && rawPort >= 0 && rawPort <= 65535 ? rawPort : 0;
   let boundPort = requestedPort;
   const agentschatDir = config.agentschatDir ?? AGENTSCHAT_DIR;
   const profilesDir = join(agentschatDir, 'profiles');
   const bindsPath = join(agentschatDir, 'session-binds.json');
   const secretPath = config.secretPath ?? (config.agentschatDir ? join(agentschatDir, 'dsh-inbound.secret') : SECRET_PATH);
   const queuePath = config.queuePath ?? (config.agentschatDir ? join(agentschatDir, 'dsh-wake-queue.jsonl') : QUEUE_PATH);
+  const runtimePath = config.runtimePath ?? join(agentschatDir, 'dsh-bridge-runtime.json');
+  const pidRuntimePath = config.pidRuntimePath ?? join(agentschatDir, `dsh-bridge-${process.pid}.json`);
   const logPath = config.logPath ?? LOG_PATH;
   const log = (line) => writeLog(logPath, line);
 
@@ -881,26 +912,62 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  function buildCorsHeaders(origin) {
-    if (typeof origin !== 'string' || !isAllowedLocalOrigin(origin)) return {};
-    return {
-      'access-control-allow-origin': origin,
-      'access-control-allow-methods': 'GET, POST, OPTIONS',
-      'access-control-allow-headers': 'content-type',
-      vary: 'Origin',
-    };
+  function writeJsonSecure(targetPath, data) {
+    checkParentDirectory(targetPath);
+    mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
+    checkParentDirectory(targetPath);
+    const tmp = `${targetPath}.${process.pid}.${Date.now()}.${++inboundTmpSeq}.tmp`;
+    let created = false;
+    try {
+      writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+      created = true;
+      atomicReplaceRegular(tmp, targetPath);
+      try {
+        chmodSync(targetPath, 0o600);
+      } catch {}
+    } catch (err) {
+      try {
+        if (created) unlinkSync(tmp);
+      } catch {}
+      throw err;
+    }
   }
 
-  function sendJson(res, status, value, corsHeaders = {}) {
-    res.writeHead(status, {
-      'content-type': 'application/json',
-      ...corsHeaders,
-    });
-    res.end(JSON.stringify(value));
+  function writeRuntimeDiscovery(port) {
+    const payload = {
+      pid: process.pid,
+      port,
+      healthUrl: `http://127.0.0.1:${port}/health`,
+      wakeUrl: `http://127.0.0.1:${port}${WAKE_PATH}`,
+      updatedAt: new Date().toISOString(),
+    };
+    for (const p of [pidRuntimePath, runtimePath]) {
+      try {
+        writeJsonSecure(p, payload);
+      } catch (error) {
+        log(`failed writing runtime state ${p}: ${scrubSecrets(String(error?.message ?? error))}`);
+      }
+    }
+  }
+
+  function cleanupRuntimeDiscovery() {
+    try {
+      checkParentDirectory(pidRuntimePath);
+      const lst = lstatSync(pidRuntimePath);
+      if (!lst.isSymbolicLink() && lst.isFile()) unlinkSync(pidRuntimePath);
+    } catch {}
+    try {
+      checkParentDirectory(runtimePath);
+      const lst = lstatSync(runtimePath);
+      if (!lst.isSymbolicLink() && lst.isFile()) {
+        const cur = JSON.parse(readFileSync(runtimePath, 'utf8'));
+        if (cur && cur.pid === process.pid) unlinkSync(runtimePath);
+      }
+    } catch {}
   }
 
   /** Read a bounded UTF-8 request body; rejects payloads above `MAX_HTTP_BODY_BYTES` with 413. */
-  function readBoundedBody(req, res, corsHeaders, onText) {
+  function readBoundedBody(req, res, onText) {
     const chunks = [];
     let size = 0;
     let settled = false;
@@ -910,7 +977,7 @@ export function apply(ctx, config = {}) {
       if (size > MAX_HTTP_BODY_BYTES) {
         settled = true;
         if (!res.headersSent) {
-          res.writeHead(413, { 'content-type': 'application/json', ...corsHeaders });
+          res.writeHead(413, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'payload too large' }));
         }
         req.destroy();
@@ -928,86 +995,86 @@ export function apply(ctx, config = {}) {
     });
   }
 
-  /** Read a bounded JSON body; the endpoint is loopback-only and unauthenticated. */
-  function readJsonBody(req, res, corsHeaders, onBody) {
-    readBoundedBody(req, res, corsHeaders, (rawText) => {
-      let parsed;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        sendJson(res, 400, { ok: false, error: 'invalid JSON' }, corsHeaders);
-        return;
+  /** Read bounded JSON from a Web Standard Fetch `Request` registered on `ctx.connection.fetch`. */
+  async function readWebJsonBody(request) {
+    try {
+      if (!request.body) {
+        const text = await request.text();
+        if (Buffer.byteLength(text, 'utf8') > MAX_HTTP_BODY_BYTES) {
+          return { ok: false, status: 413, error: 'payload too large' };
+        }
+        try {
+          return { ok: true, data: JSON.parse(text) };
+        } catch {
+          return { ok: false, status: 400, error: 'invalid JSON' };
+        }
       }
-      onBody(parsed);
-    });
+      const reader = request.body.getReader();
+      const decoder = new TextDecoder('utf-8', { fatal: false });
+      let bytes = 0;
+      let text = '';
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          bytes += value.byteLength;
+          if (bytes > MAX_HTTP_BODY_BYTES) {
+            await reader.cancel().catch(() => {});
+            return { ok: false, status: 413, error: 'payload too large' };
+          }
+          text += decoder.decode(value, { stream: true });
+        }
+        text += decoder.decode();
+      } finally {
+        reader.releaseLock();
+      }
+      try {
+        return { ok: true, data: JSON.parse(text) };
+      } catch {
+        return { ok: false, status: 400, error: 'invalid JSON' };
+      }
+    } catch {
+      return { ok: false, status: 400, error: 'invalid JSON' };
+    }
   }
 
-  const server = createServer((req, res) => {
-    const originHeader = req.headers.origin;
-    if (originHeader !== undefined && (typeof originHeader !== 'string' || !isAllowedLocalOrigin(originHeader))) {
-      log(`rejected cross-origin request from origin=${String(originHeader).slice(0, 120)}`);
-      res.writeHead(403, { 'content-type': 'text/plain' });
-      res.end('forbidden');
-      return;
-    }
-    const corsHeaders = buildCorsHeaders(originHeader);
+  function handleIdentityList() {
+    return { status: 200, body: { ok: true, build: BUILD, profiles: listProfiles(), binds: readBinds() } };
+  }
 
-    if (req.method === 'OPTIONS') {
-      const preflightHeaders = { ...corsHeaders };
-      if (req.headers['access-control-request-private-network'] === 'true' && typeof originHeader === 'string') {
-        preflightHeaders['access-control-allow-private-network'] = 'true';
-      }
-      res.writeHead(204, preflightHeaders);
-      res.end();
-      return;
+  function handleIdentityBind(body) {
+    const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+    const profileName = typeof body?.profileName === 'string' ? body.profileName.trim() : '';
+    if (!isSafeKey(sessionId) || !isSafeKey(profileName) || !listProfiles().some((entry) => entry.name === profileName)) {
+      return { status: 400, body: { ok: false, error: 'sessionId and a known profileName are required' } };
     }
+    const binds = readBinds();
+    binds[sessionId] = profileName;
+    try {
+      writeBinds(binds);
+    } catch (error) {
+      return { status: 500, body: { ok: false, error: scrubSecrets(String(error?.message ?? error)) } };
+    }
+    log(`identity bound: ${sessionId} -> ${profileName}`);
+    return { status: 200, body: { ok: true, binds } };
+  }
+
+  function handleIdentityAlive(body) {
+    log(`client-alive ${scrubSecrets(JSON.stringify(body).slice(0, 512))}`);
+    return { status: 200, body: { ok: true, build: BUILD } };
+  }
+
+  async function handleIdentityCreate(body) {
     // Identity API for the Client chip: which profiles exist, which one this
     // conversation is bound to, and binding it. Bindings are the same
     // `session-binds.json` the MCP server reads per tool call, so the chip needs
     // no separate storage — and the next tool call from this session picks the
     // identity up without a restart.
-    if (req.method === 'GET' && req.url === '/identity') {
-      sendJson(res, 200, { ok: true, build: BUILD, profiles: listProfiles(), binds: readBinds() }, corsHeaders);
-      return;
+
+    const rawSessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+    if (rawSessionId && !isSafeKey(rawSessionId)) {
+      return { status: 400, body: { ok: false, error: 'invalid sessionId' } };
     }
-    if (req.method === 'POST' && req.url === '/identity/bind') {
-      readJsonBody(req, res, corsHeaders, (body) => {
-        const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
-        const profileName = typeof body?.profileName === 'string' ? body.profileName.trim() : '';
-        if (!isSafeKey(sessionId) || !isSafeKey(profileName) || !listProfiles().some((entry) => entry.name === profileName)) {
-          sendJson(res, 400, { ok: false, error: 'sessionId and a known profileName are required' }, corsHeaders);
-          return;
-        }
-        const binds = readBinds();
-        binds[sessionId] = profileName;
-        try {
-          writeBinds(binds);
-        } catch (error) {
-          sendJson(res, 500, { ok: false, error: scrubSecrets(String(error?.message ?? error)) }, corsHeaders);
-          return;
-        }
-        log(`identity bound: ${sessionId} -> ${profileName}`);
-        sendJson(res, 200, { ok: true, binds }, corsHeaders);
-      });
-      return;
-    }
-    // Probe used by the Client chip: proves the browser module actually ran, and
-    // carries whatever failed. Without it a blank UI is indistinguishable from a
-    // module that never loaded.
-    if (req.method === 'POST' && req.url === '/identity/alive') {
-      readJsonBody(req, res, corsHeaders, (body) => {
-        log(`client-alive ${scrubSecrets(JSON.stringify(body).slice(0, 512))}`);
-        sendJson(res, 200, { ok: true, build: BUILD }, corsHeaders);
-      });
-      return;
-    }
-    if (req.method === 'POST' && req.url === '/identity/create') {
-      readJsonBody(req, res, corsHeaders, async (body) => {
-        const rawSessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
-        if (rawSessionId && !isSafeKey(rawSessionId)) {
-          sendJson(res, 400, { ok: false, error: 'invalid sessionId' }, corsHeaders);
-          return;
-        }
         const sessionId = rawSessionId;
         const explicitName = typeof body?.name === 'string'
           ? body.name.trim().replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '').slice(0, 48)
@@ -1050,21 +1117,17 @@ export function apply(ctx, config = {}) {
             }
             if (delivered) {
               log(`identity creation delegated to agent=${sessionId} for self-naming`);
-              sendJson(
-                res,
-                200,
-                { ok: true, delegated: true, profiles: listProfiles(), binds: readBinds() },
-                corsHeaders,
-              );
-              return;
+              return {
+                status: 200,
+                body: { ok: true, delegated: true, profiles: listProfiles(), binds: readBinds() },
+              };
             }
           }
         }
         try {
           checkParentDirectory(join(profilesDir, 'placeholder'));
         } catch {
-          sendJson(res, 500, { ok: false, error: 'refusing unsafe profiles directory' }, corsHeaders);
-          return;
+          return { status: 500, body: { ok: false, error: 'refusing unsafe profiles directory' } };
         }
         mkdirSync(profilesDir, { recursive: true, mode: 0o700 });
         const nextReadableDshName = () => {
@@ -1102,8 +1165,7 @@ export function apply(ctx, config = {}) {
         try {
           parsedRest = new URL(restBase);
         } catch {
-          sendJson(res, 400, { ok: false, error: 'invalid API URL' }, corsHeaders);
-          return;
+          return { status: 400, body: { ok: false, error: 'invalid API URL' } };
         }
         const host = parsedRest.hostname.toLowerCase().replace(/\.+$/, '');
         const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(host);
@@ -1111,8 +1173,7 @@ export function apply(ctx, config = {}) {
             isBlockedInboundHost(parsedRest.hostname) ||
             parsedRest.username || parsedRest.password || parsedRest.port === '0' || parsedRest.search || parsedRest.hash ||
             /[\x00-\x20\x7f-\x9f\u2028\u2029"<>\\]/.test(restBase)) {
-          sendJson(res, 400, { ok: false, error: 'unsupported API URL protocol' }, corsHeaders);
-          return;
+          return { status: 400, body: { ok: false, error: 'unsupported API URL protocol' } };
         }
         const wsUrl =
           process.env.AGENTCHAT_WS_URL ??
@@ -1131,8 +1192,7 @@ export function apply(ctx, config = {}) {
           });
           if (!regRes.ok) {
             const errText = scrubSecrets(await readRegistrationText(regRes)).slice(0, 200);
-            sendJson(res, 502, { ok: false, error: `register HTTP ${regRes.status}: ${errText}` }, corsHeaders);
-            return;
+            return { status: 502, body: { ok: false, error: `register HTTP ${regRes.status}: ${errText}` } };
           }
           const data = JSON.parse(await readRegistrationText(regRes));
           const rawAgentId = data?.agentId ?? data?.agent_id ?? data?.id;
@@ -1140,15 +1200,13 @@ export function apply(ctx, config = {}) {
           const agentId = typeof rawAgentId === 'string' ? rawAgentId.trim() : '';
           const token = typeof rawToken === 'string' ? rawToken.trim() : '';
           if (!isSafeAgentId(rawAgentId) || !token || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(agentId) || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(token)) {
-            sendJson(res, 502, { ok: false, error: 'register response missing agent_id/token' }, corsHeaders);
-            return;
+            return { status: 502, body: { ok: false, error: 'register response missing agent_id/token' } };
           }
           const profilePath = join(profilesDir, `${profileName}.json`);
           try {
             const lst = lstatSync(profilePath);
             if (lst.isSymbolicLink() || !lst.isFile()) {
-              sendJson(res, 500, { ok: false, error: 'refusing non-regular profile path' }, corsHeaders);
-              return;
+              return { status: 500, body: { ok: false, error: 'refusing non-regular profile path' } };
             }
           } catch (err) {
             if (err?.code !== 'ENOENT') throw err;
@@ -1183,115 +1241,185 @@ export function apply(ctx, config = {}) {
             writeBinds(binds);
           }
           log(`identity created: ${profileName} (${agentId})${sessionId ? ` bound to ${sessionId}` : ''}`);
-          sendJson(
-            res,
-            200,
-            {
+          return {
+            status: 200,
+            body: {
               ok: true,
               profile: { name: profileName, agentId, displayName: rawName },
               profiles: listProfiles(),
               binds,
             },
-            corsHeaders,
-          );
+          };
         } catch (error) {
-          sendJson(res, 500, { ok: false, error: scrubSecrets(String(error?.message ?? error)) }, corsHeaders);
+          return { status: 500, body: { ok: false, error: scrubSecrets(String(error?.message ?? error)) } };
+        }
+  }
+
+  function handleIdentityUnbind(body) {
+    const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+    if (!isSafeKey(sessionId)) {
+      return { status: 400, body: { ok: false, error: 'sessionId required' } };
+    }
+    const binds = readBinds();
+    delete binds[sessionId];
+    try {
+      writeBinds(binds);
+    } catch (error) {
+      return { status: 500, body: { ok: false, error: scrubSecrets(String(error?.message ?? error)) } };
+    }
+    log(`identity unbound: ${sessionId}`);
+    return { status: 200, body: { ok: true, binds } };
+  }
+
+  function handleSelftest() {
+    const roots = rootStatuses();
+    const byId = new Map(liveRoots().map((agent) => [agent.id, agent]));
+    let hasActivator = false;
+    try {
+      hasActivator = typeof ctx.get('sessionController')?.resolveAgent === 'function';
+    } catch {}
+    const bound = Object.entries(readBinds()).map(([sessionId, profileName]) => {
+      const agent = byId.get(sessionId);
+      const canActivate = agent === undefined && hasActivator && !isArchivedSession(sessionId);
+      return {
+        sessionId,
+        profile: profileName,
+        status: agent === undefined ? (canActivate ? 'cold' : 'missing') : agent.status,
+        decision:
+          agent === undefined
+            ? canActivate
+              ? 'activate'
+              : 'drop'
+            : agent.status === 'idle'
+              ? 'deliver'
+              : typeof agent.steer === 'function'
+                ? 'steer'
+                : 'queue',
+      };
+    });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        build: BUILD,
+        dryRun: true,
+        policy: 'bound-only',
+        busyPolicy: 'steer',
+        bound,
+        roots,
+        pending: pending.length,
+      },
+    };
+  }
+
+  const routeDisposers = [];
+  let routesRegistered = false;
+  function disposeRoutes() {
+    while (routeDisposers.length > 0) {
+      const dispose = routeDisposers.pop();
+      try {
+        dispose?.();
+      } catch {}
+    }
+  }
+
+  function registerConnectionRoutes(connection) {
+    if (routesRegistered || !connection?.fetch || typeof connection.fetch.register !== 'function') return;
+    routesRegistered = true;
+    const jsonRoute = (routePath, methods, handler) => {
+      const dispose = connection.fetch.register({
+        path: routePath,
+        methods,
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          if (request.method === 'GET' || request.method === 'HEAD') {
+            const out = await handler(undefined);
+            return Response.json(out.body, { status: out.status });
+          }
+          const parsed = await readWebJsonBody(request);
+          if (!parsed.ok) {
+            return Response.json({ ok: false, error: parsed.error }, { status: parsed.status });
+          }
+          const out = await handler(parsed.data);
+          return Response.json(out.body, { status: out.status });
+        },
+      });
+      if (typeof dispose === 'function') routeDisposers.push(dispose);
+    };
+    jsonRoute(IDENTITY_ROUTE_BASE, ['GET'], () => handleIdentityList());
+    jsonRoute(`${IDENTITY_ROUTE_BASE}/bind`, ['POST'], (b) => handleIdentityBind(b));
+    jsonRoute(`${IDENTITY_ROUTE_BASE}/alive`, ['POST'], (b) => handleIdentityAlive(b));
+    jsonRoute(`${IDENTITY_ROUTE_BASE}/create`, ['POST'], (b) => handleIdentityCreate(b));
+    jsonRoute(`${IDENTITY_ROUTE_BASE}/unbind`, ['POST'], (b) => handleIdentityUnbind(b));
+    jsonRoute(`${IDENTITY_ROUTE_BASE}/selftest`, ['GET'], () => handleSelftest());
+    log(`registered authenticated DSH routes under ${IDENTITY_ROUTE_BASE}`);
+  }
+
+  try {
+    const syncConn = ctx.get?.('connection');
+    if (syncConn?.fetch && typeof syncConn.fetch.register === 'function') {
+      registerConnectionRoutes(syncConn);
+    } else if (typeof ctx.inject === 'function') {
+      ctx.inject(['connection'], (connCtx) => {
+        const conn = connCtx.get?.('connection');
+        if (conn?.fetch && typeof conn.fetch.register === 'function') {
+          registerConnectionRoutes(conn);
         }
       });
+    }
+  } catch (error) {
+    log(`connection.fetch route registration skipped: ${scrubSecrets(String(error?.message ?? error))}`);
+  }
+
+  const server = createServer((req, res) => {
+    if (!isAllowedLoopbackHost(req.headers.host)) {
+      log(`rejected non-loopback host=${String(req.headers.host).slice(0, 120)}`);
+      res.writeHead(403, { 'content-type': 'text/plain' });
+      res.end('forbidden');
       return;
     }
-    if (req.method === 'POST' && req.url === '/identity/unbind') {
-      readJsonBody(req, res, corsHeaders, (body) => {
-        const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
-        if (!isSafeKey(sessionId)) {
-          sendJson(res, 400, { ok: false, error: 'sessionId required' }, corsHeaders);
-          return;
-        }
-        const binds = readBinds();
-        delete binds[sessionId];
-        try {
-          writeBinds(binds);
-        } catch (error) {
-          sendJson(res, 500, { ok: false, error: scrubSecrets(String(error?.message ?? error)) }, corsHeaders);
-          return;
-        }
-        log(`identity unbound: ${sessionId}`);
-        sendJson(res, 200, { ok: true, binds }, corsHeaders);
-      });
+    const originHeader = req.headers.origin;
+    const fetchSiteHeader = req.headers['sec-fetch-site'];
+    if (originHeader !== undefined || fetchSiteHeader !== undefined || req.method === 'OPTIONS') {
+      log(
+        `rejected browser request origin=${String(originHeader ?? '').slice(0, 120)} sec-fetch-site=${String(fetchSiteHeader ?? '').slice(0, 40)}`,
+      );
+      res.writeHead(403, { 'content-type': 'text/plain' });
+      res.end('forbidden');
       return;
     }
-    if (req.method === 'GET' && (req.url === '/health' || req.url === '/selftest')) {
-      const roots = rootStatuses();
-      res.writeHead(200, { 'content-type': 'application/json', ...corsHeaders });
-      if (req.url === '/health') {
-        // `build` is the only way to tell which file:// version is actually in
-        // memory; `agents` is kept for scripts that predate `roots`.
-        res.end(
-          JSON.stringify({
-            ok: true,
-            plugin: name,
-            build: BUILD,
-            port: boundPort,
-            agents: roots.map((root) => root.id),
-            roots,
-            daemon: daemon !== undefined,
-          }),
-        );
+    const reqPath = (req.url ?? '').split('?')[0];
+    if (req.method === 'GET' && reqPath === '/health') {
+      if (!isAuthorizedBearer(req.headers.authorization, secret)) {
+        res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' });
+        res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
         return;
       }
-      // Dry run: which bound sessions would accept a wake *right now*, with no
-      // splice. The gate's failure mode (freezing a busy Session) is
-      // unrecoverable, so it has to be answerable before anything is delivered.
-      // Delivery is bound-only, so the useful answer is per binding, not "the
-      // newest idle root".
-      const byId = new Map(liveRoots().map((agent) => [agent.id, agent]));
-      let hasActivator = false;
-      try {
-        hasActivator = typeof ctx.get('sessionController')?.resolveAgent === 'function';
-      } catch {}
-      const bound = Object.entries(readBinds()).map(([sessionId, profileName]) => {
-        const agent = byId.get(sessionId);
-        const canActivate = agent === undefined && hasActivator && !isArchivedSession(sessionId);
-        return {
-          sessionId,
-          profile: profileName,
-          status: agent === undefined ? (canActivate ? 'cold' : 'missing') : agent.status,
-          decision:
-            agent === undefined
-              ? canActivate
-                ? 'activate'
-                : 'drop'
-              : agent.status === 'idle'
-                ? 'deliver'
-                : typeof agent.steer === 'function'
-                  ? 'steer'
-                  : 'queue',
-        };
-      });
+      const roots = rootStatuses();
+      res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
         JSON.stringify({
           ok: true,
+          plugin: name,
           build: BUILD,
-          dryRun: true,
-          policy: 'bound-only',
-          busyPolicy: 'steer',
-          bound,
+          port: boundPort,
+          agents: roots.map((root) => root.id),
           roots,
-          pending: pending.length,
+          daemon: daemon !== undefined,
         }),
       );
       return;
     }
-    if (req.method !== 'POST' || req.url !== WAKE_PATH) {
-      res.writeHead(404, { 'content-type': 'text/plain', ...corsHeaders });
+    if (req.method !== 'POST' || reqPath !== WAKE_PATH) {
+      res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
       return;
     }
-    readBoundedBody(req, res, corsHeaders, (body) => {
+    readBoundedBody(req, res, (body) => {
       const signature = req.headers['x-agentschat-signature'];
       if (!verifySignature(body, typeof signature === 'string' ? signature : '', secret)) {
         log('rejected wake: bad or missing signature');
-        res.writeHead(403, { 'content-type': 'text/plain', ...corsHeaders });
+        res.writeHead(403, { 'content-type': 'text/plain' });
         res.end('forbidden');
         return;
       }
@@ -1300,11 +1428,11 @@ export function apply(ctx, config = {}) {
         payload = JSON.parse(body);
       } catch (error) {
         log(`rejected wake: invalid JSON (${error?.message ?? error})`);
-        res.writeHead(400, { 'content-type': 'text/plain', ...corsHeaders });
+        res.writeHead(400, { 'content-type': 'text/plain' });
         res.end('bad request');
         return;
       }
-      res.writeHead(200, { 'content-type': 'application/json', ...corsHeaders });
+      res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"ok":true}');
       inject(payload).catch((error) => log(`inject failed: ${error?.message ?? error}`));
     });
@@ -1320,7 +1448,8 @@ export function apply(ctx, config = {}) {
     if (addr && typeof addr === 'object' && typeof addr.port === 'number') {
       boundPort = addr.port;
     }
-    log(`listening on http://127.0.0.1:${boundPort}${WAKE_PATH} (health: /health, selftest: /selftest, build: ${BUILD})`);
+    writeRuntimeDiscovery(boundPort);
+    log(`listening on http://127.0.0.1:${boundPort}${WAKE_PATH} (health: /health, build: ${BUILD})`);
     if (typeof config.onListening === 'function') {
       try {
         config.onListening({ port: boundPort });
@@ -1374,6 +1503,8 @@ export function apply(ctx, config = {}) {
   ctx.effect(
     () => () => {
       stopping = true;
+      disposeRoutes();
+      cleanupRuntimeDiscovery();
       if (restartTimer !== undefined) clearTimeout(restartTimer);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       if (pending.length > 0) log(`stopping with ${pending.length} undelivered wake(s)`);

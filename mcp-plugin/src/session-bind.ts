@@ -1492,10 +1492,85 @@ function newestSessionLog(dshHome: string, nowMs: number, maxAgeMs: number): str
   return best?.sid ?? null;
 }
 
+export interface DshBridgeRuntime {
+  healthUrl?: string;
+  wakeUrl?: string;
+  secret?: string;
+}
+
+/** Read `~/.agentschat/dsh-inbound.secret` safely (regular file, non-symlink, <= 4 KiB). */
+export function readDshBridgeSecret(opts?: {
+  agentschatDir?: string;
+  env?: Record<string, string | undefined>;
+}): string | undefined {
+  const env = opts?.env ?? process.env;
+  const envSecret =
+    env.AGENTSCHAT_DSH_HEALTH_SECRET?.trim() ||
+    env.DSH_WAKE_SECRET?.trim() ||
+    env.AGENTCHAT_WAKE_SECRET?.trim();
+  if (envSecret) return envSecret;
+  const dir = opts?.agentschatDir?.trim() || env.AGENTSCHAT_DIR?.trim() || join(homedir(), ".agentschat");
+  const secretPath = join(dir, "dsh-inbound.secret");
+  const st = safeLstat(secretPath);
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > 4096) return undefined;
+  try {
+    const raw = readFileSync(secretPath, "utf8").trim();
+    return raw || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Discover the active local DSH inbound bridge runtime file (`dsh-bridge-<pid>.json`
+ * for explicit `AGENTSCHAT_DSH_PID` / parent pid, or `dsh-bridge-runtime.json`),
+ * validating loopback URLs and rejecting symlinks or oversized files.
+ */
+export function resolveDshBridgeRuntime(opts?: {
+  agentschatDir?: string;
+  env?: Record<string, string | undefined>;
+}): DshBridgeRuntime | null {
+  const env = opts?.env ?? process.env;
+  const dir = opts?.agentschatDir?.trim() || env.AGENTSCHAT_DIR?.trim() || join(homedir(), ".agentschat");
+  const dirStat = safeLstat(dir);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory() || !isSafeDirOrMissing(dir)) return null;
+
+  const pidCandidate = env.AGENTSCHAT_DSH_PID?.trim() || (process.ppid > 1 ? String(process.ppid) : "");
+  const candidates = [
+    ...(pidCandidate && /^\d{1,10}$/.test(pidCandidate) ? [join(dir, `dsh-bridge-${pidCandidate}.json`)] : []),
+    join(dir, "dsh-bridge-runtime.json"),
+  ];
+  for (const filePath of candidates) {
+    const st = safeLstat(filePath);
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > 16384) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object" || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
+        continue;
+      }
+      const healthUrl =
+        typeof parsed.healthUrl === "string" && isLoopbackDshHealthUrl(parsed.healthUrl)
+          ? parsed.healthUrl.trim()
+          : undefined;
+      const wakeUrl =
+        typeof parsed.wakeUrl === "string" && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}\/agentschat\/wake$/.test(parsed.wakeUrl.trim())
+          ? parsed.wakeUrl.trim()
+          : undefined;
+      if (!healthUrl && !wakeUrl) continue;
+      return {
+        healthUrl,
+        wakeUrl,
+        secret: readDshBridgeSecret({ agentschatDir: dir, env }),
+      };
+    } catch {}
+  }
+  return null;
+}
+
 /**
  * Identify the active DeepSeek Harness (`dsh`) session (`session-...`) during a tool call.
  *
- * Primary signal: the local DSH inbound plugin's `/health`, whose `roots[].status`
+ * Primary signal: the local DSH inbound plugin's Bearer-authenticated `/health`, whose `roots[].status`
  * names the session(s) currently mid-turn. Secondary (and the only signal when
  * that plugin is absent): the most recently written session log under
  * `<dshHome>/sessions/`. When several sessions are running, the log mtime decides;
@@ -1503,7 +1578,9 @@ function newestSessionLog(dshHome: string, nowMs: number, maxAgeMs: number): str
  */
 export async function detectDshCallerSession(opts?: {
   dshHome?: string;
+  agentschatDir?: string;
   healthUrl?: string;
+  healthSecret?: string;
   env?: Record<string, string | undefined>;
   nowMs?: number;
   fetchImpl?: typeof fetch;
@@ -1517,20 +1594,24 @@ export async function detectDshCallerSession(opts?: {
     env.AGENTSCHAT_DSH_HOME?.trim() ||
     env.DSH_HOME?.trim() ||
     join(homedir(), ".dsh");
-  const healthUrl =
-    opts?.healthUrl?.trim() ||
-    env.AGENTSCHAT_DSH_HEALTH_URL?.trim() ||
-    "http://127.0.0.1:8799/health";
+  const explicitHealth = opts?.healthUrl?.trim() || env.AGENTSCHAT_DSH_HEALTH_URL?.trim();
+  const runtime = explicitHealth ? null : resolveDshBridgeRuntime({ agentschatDir: opts?.agentschatDir, env });
+  const healthUrl = explicitHealth || runtime?.healthUrl || "";
   const nowMs = opts?.nowMs ?? Date.now();
 
-  if (isLoopbackDshHealthUrl(healthUrl)) {
+  if (healthUrl && isLoopbackDshHealthUrl(healthUrl)) {
+    const secret =
+      opts?.healthSecret?.trim() ||
+      runtime?.secret ||
+      readDshBridgeSecret({ agentschatDir: opts?.agentschatDir, env });
     try {
       const f = opts?.fetchImpl ?? fetch;
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 150);
       timer.unref?.();
       try {
-        const res = await f(healthUrl, { signal: ctrl.signal, redirect: "error" });
+        const headers = secret ? { authorization: `Bearer ${secret}` } : undefined;
+        const res = await f(healthUrl, { signal: ctrl.signal, redirect: "error", ...(headers ? { headers } : {}) });
         if (res.ok) {
           const data = (await readBoundedDshHealthJson(res)) as {
             roots?: Array<{ id?: string; status?: string }>;

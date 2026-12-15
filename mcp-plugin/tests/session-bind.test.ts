@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -575,23 +575,36 @@ describe("multi-window lock & connect_profile / disconnect_profile integration t
     ).toBe(cidB);
 
     const dshHome = mkdtempSync(join(tmpdir(), "ac-dsh-home-"));
+    const runtimeDir = mkdtempSync(join(tmpdir(), "ac-dsh-rt-"));
     const sessionsDir = join(dshHome, "storages", "session_projcache", "sessions");
     mkdirSync(sessionsDir, { recursive: true });
     writeFileSync(join(sessionsDir, "session-alpha.json"), "{}");
     writeFileSync(join(sessionsDir, "session-beta.json"), "{}");
+    writeFileSync(join(runtimeDir, "dsh-inbound.secret"), "rt-secret-583\n");
+    writeFileSync(
+      join(runtimeDir, "dsh-bridge-runtime.json"),
+      JSON.stringify({ pid: process.ppid, port: 41234, healthUrl: "http://127.0.0.1:41234/health" }),
+    );
 
+    let seenAuth = "";
     const detectedRunning = await detectDshCallerSession({
       dshHome,
-      fetchImpl: (async () =>
-        Response.json({
+      agentschatDir: runtimeDir,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const hdrs = init?.headers as Record<string, string> | undefined;
+        seenAuth = hdrs?.authorization ?? "";
+        return Response.json({
           ok: true,
           roots: [
             { id: "session-alpha", status: "idle" },
             { id: "session-beta", status: "running" },
           ],
-        })) as any,
+        });
+      }) as any,
     });
+    expect(seenAuth).toBe("Bearer rt-secret-583");
     expect(detectedRunning).toBe("session-beta");
+    rmSync(runtimeDir, { recursive: true, force: true });
   });
 
   test("Single MCP process multiplexes multiple bound sessions (ZCode _meta & Antigravity transcript) with simultaneous WS connections", async () => {

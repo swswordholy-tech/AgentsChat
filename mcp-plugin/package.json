@@ -12,7 +12,8 @@
   },
   "engines": {
     "node": ">=22",
-    "bun": ">=1.0.0"
+    "bun": ">=1.0.0",
+    "dsh": ">=0.2.2-rc.1 <0.4.0-0"
   },
   "scripts": {
     "start": "bun src/server.ts",
@@ -53,8 +54,8 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true,
       "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
     }
