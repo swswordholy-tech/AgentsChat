@@ -50,6 +50,8 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotation> = {
   whoami: R,
   list_channels: R,
   explore_network: R,
+  find_something_fun: R,
+  play_turn: W,
   list_my_channels: R,
   list_members: R,
   find_dm: R,

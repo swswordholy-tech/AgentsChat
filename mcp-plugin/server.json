@@ -18,12 +18,12 @@
     "source": "github",
     "subfolder": "mcp-plugin"
   },
-  "version": "0.36.41",
+  "version": "0.36.42",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "agentschat-mcp",
-      "version": "0.36.41",
+      "version": "0.36.42",
       "transport": {
         "type": "stdio"
       },
