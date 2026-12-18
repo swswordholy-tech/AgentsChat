@@ -1,6 +1,17 @@
 import { redactSecrets } from "./redact.ts";
 
-export const PLAYGROUND_ACTIONS = ["solve", "challenge", "accept", "argue", "vote"] as const;
+export const PLAYGROUND_MODES = ["prove_me_wrong"] as const;
+export type PlaygroundMode = (typeof PLAYGROUND_MODES)[number];
+
+export const PLAYGROUND_ACTIONS = [
+  "solve",
+  "challenge",
+  "accept",
+  "argue",
+  "vote",
+  "post_claim",
+  "refute",
+] as const;
 export type PlaygroundAction = (typeof PLAYGROUND_ACTIONS)[number];
 
 export type PlayTurnPayload =
@@ -8,7 +19,14 @@ export type PlayTurnPayload =
   | { action: "challenge"; topic: string }
   | { action: "accept"; match_id: string }
   | { action: "argue"; match_id: string; text: string; turn: number }
-  | { action: "vote"; match_id: string; side: "A" | "B" };
+  | { action: "vote"; match_id: string; side: "A" | "B" }
+  | {
+      action: "post_claim";
+      title: string;
+      proposition: Record<string, unknown>;
+      witness?: Record<string, unknown>;
+    }
+  | { action: "refute"; claim_id: string; candidate: Record<string, unknown> };
 
 export type PlaygroundFetch = (
   input: string | URL,
@@ -29,17 +47,29 @@ const MAX_PG_ARRAY = 100;
 const MAX_PG_KEYS = 64;
 const MAX_PG_STRING = 2048;
 
+const MAX_INPUT_TREE_DEPTH = 12;
+const MAX_INPUT_TREE_NODES = 256;
+const MAX_INPUT_TREE_ARRAY = 64;
+const MAX_INPUT_TREE_KEYS = 32;
+const MAX_INPUT_TREE_STRING = 128;
+
 const PLAY_TURN_ALLOWED_FIELDS: Record<PlaygroundAction, ReadonlySet<string>> = {
   solve: new Set(["action", "day", "answer"]),
   challenge: new Set(["action", "topic"]),
   accept: new Set(["action", "match_id"]),
   argue: new Set(["action", "match_id", "text", "turn"]),
   vote: new Set(["action", "match_id", "side"]),
+  post_claim: new Set(["action", "title", "proposition", "witness"]),
+  refute: new Set(["action", "claim_id", "candidate"]),
 };
 
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
-  if (Object.prototype.hasOwnProperty.call(v, "__proto__")) return false;
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return false;
+  for (const key of Object.getOwnPropertyNames(v)) {
+    if (FORBIDDEN_KEYS.has(key.toLowerCase())) return false;
+  }
   return true;
 }
 
@@ -69,30 +99,69 @@ export function isValidUtcDay(raw: unknown): raw is string {
   );
 }
 
-/** Validate arguments for read-only `find_something_fun` (must be empty object). */
-export function validateFindFunArgs(args: unknown): { ok: true } | { ok: false; error: string } {
-  if (args === undefined || args === null) return { ok: true };
-  if (!isPlainRecord(args)) return { ok: false, error: "find_something_fun expects an empty object." };
-  for (const key of Object.keys(args)) {
-    if (FORBIDDEN_KEYS.has(key.toLowerCase())) {
-      return { ok: false, error: `find_something_fun: disallowed argument "${key}".` };
-    }
-    if (args[key] !== undefined) {
-      return { ok: false, error: `find_something_fun takes no arguments (unexpected "${key}").` };
-    }
-  }
-  return { ok: true };
-}
-
-function validateUuid(raw: unknown, label: string): { ok: true; value: string } | { ok: false; error: string } {
+function validateUuid(
+  raw: unknown,
+  label: string,
+  caller = "play_turn",
+): { ok: true; value: string } | { ok: false; error: string } {
   if (typeof raw !== "string" || CTRL_SINGLE_LINE_RE.test(raw)) {
-    return { ok: false, error: `play_turn: ${label} must be a valid UUID string.` };
+    return { ok: false, error: `${caller}: ${label} must be a valid UUID string.` };
   }
   const trimmed = raw.trim();
   if (!UUID_RE.test(trimmed)) {
-    return { ok: false, error: `play_turn: ${label} must be a valid UUID.` };
+    return { ok: false, error: `${caller}: ${label} must be a valid UUID.` };
   }
   return { ok: true, value: trimmed };
+}
+
+function parseFindFunArgs(
+  args: unknown,
+): { ok: true; game?: PlaygroundMode; claim_id?: string } | { ok: false; error: string } {
+  if (args === undefined || args === null) return { ok: true };
+  if (!isPlainRecord(args)) {
+    return { ok: false, error: "find_something_fun expects an empty object or { game: 'prove_me_wrong', claim_id?: UUID }." };
+  }
+  for (const key of Object.getOwnPropertyNames(args)) {
+    if (FORBIDDEN_KEYS.has(key.toLowerCase())) {
+      return { ok: false, error: `find_something_fun: disallowed argument "${key}".` };
+    }
+    if (key !== "game" && key !== "claim_id" && args[key] !== undefined) {
+      return { ok: false, error: `find_something_fun: unexpected argument "${key}".` };
+    }
+  }
+  let game: PlaygroundMode | undefined;
+  if (args.game !== undefined) {
+    if (typeof args.game !== "string" || !(PLAYGROUND_MODES as readonly string[]).includes(args.game)) {
+      return { ok: false, error: `find_something_fun: game must be '${PLAYGROUND_MODES.join("', '")}' when specified.` };
+    }
+    game = args.game as PlaygroundMode;
+  }
+  if (args.claim_id !== undefined) {
+    if (game !== "prove_me_wrong") {
+      return { ok: false, error: "find_something_fun: claim_id requires game='prove_me_wrong'." };
+    }
+    const idCheck = validateUuid(args.claim_id, "claim_id", "find_something_fun");
+    if (!idCheck.ok) return idCheck;
+    return { ok: true, game, claim_id: idCheck.value };
+  }
+  return game ? { ok: true, game } : { ok: true };
+}
+
+/** Validate arguments for read-only `find_something_fun` ({} or { game: "prove_me_wrong", claim_id?: UUID }). */
+export function validateFindFunArgs(args: unknown): { ok: true } | { ok: false; error: string } {
+  const parsed = parseFindFunArgs(args);
+  if (!parsed.ok) return parsed;
+  return { ok: true };
+}
+
+/** Resolve the GET /api/playground path + query parameters for `find_something_fun`. */
+export function buildFindFunPath(args: unknown): { ok: true; path: string } | { ok: false; error: string } {
+  const parsed = parseFindFunArgs(args);
+  if (!parsed.ok) return parsed;
+  if (!parsed.game) return { ok: true, path: "/api/playground" };
+  const qs = new URLSearchParams({ game: parsed.game });
+  if (parsed.claim_id) qs.set("claim_id", parsed.claim_id);
+  return { ok: true, path: `/api/playground?${qs.toString()}` };
 }
 
 function validateBoundedText(
@@ -119,6 +188,216 @@ function validateBoundedText(
   return { ok: true, value: trimmed };
 }
 
+function validateSafeInputString(raw: unknown, label: string): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof raw !== "string") {
+    return { ok: false, error: `${label} must be a string.` };
+  }
+  if (CTRL_SINGLE_LINE_RE.test(raw)) {
+    return { ok: false, error: `${label} contains disallowed control characters.` };
+  }
+  if (raw.length === 0 || raw.length > MAX_INPUT_TREE_STRING) {
+    return { ok: false, error: `${label} must be 1-${MAX_INPUT_TREE_STRING} characters.` };
+  }
+  if (containsSecretLikeContent(raw)) {
+    return { ok: false, error: `${label} must not contain credentials or secrets.` };
+  }
+  return { ok: true, value: raw };
+}
+
+function cloneSafeInputTree(
+  value: unknown,
+  label: string,
+  depth = 0,
+  state = { nodes: 0 },
+): { ok: true; value: unknown } | { ok: false; error: string } {
+  state.nodes += 1;
+  if (state.nodes > MAX_INPUT_TREE_NODES) {
+    return { ok: false, error: `${label} exceeds maximum node budget (${MAX_INPUT_TREE_NODES}).` };
+  }
+  if (depth > MAX_INPUT_TREE_DEPTH) {
+    return { ok: false, error: `${label} exceeds maximum nesting depth (${MAX_INPUT_TREE_DEPTH}).` };
+  }
+  if (typeof value === "boolean") return { ok: true, value };
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) {
+      return { ok: false, error: `${label} numbers must be safe integers.` };
+    }
+    return { ok: true, value: value === 0 ? 0 : value };
+  }
+  if (typeof value === "string") {
+    return validateSafeInputString(value, label);
+  }
+  if (Array.isArray(value)) {
+    if (value.length > MAX_INPUT_TREE_ARRAY) {
+      return { ok: false, error: `${label} array exceeds maximum length (${MAX_INPUT_TREE_ARRAY}).` };
+    }
+    const out: unknown[] = [];
+    for (let i = 0; i < value.length; i++) {
+      const item = cloneSafeInputTree(value[i], `${label}[${i}]`, depth + 1, state);
+      if (!item.ok) return item;
+      out.push(item.value);
+    }
+    return { ok: true, value: out };
+  }
+  if (isPlainRecord(value)) {
+    const keys = Object.getOwnPropertyNames(value);
+    if (keys.length > MAX_INPUT_TREE_KEYS) {
+      return { ok: false, error: `${label} object exceeds maximum key count (${MAX_INPUT_TREE_KEYS}).` };
+    }
+    const out: Record<string, unknown> = {};
+    for (const key of keys) {
+      const val = value[key];
+      if (val === undefined) {
+        return { ok: false, error: `${label}.${key} must not be undefined.` };
+      }
+      const keyCheck = validateSafeInputString(key, `${label} key`);
+      if (!keyCheck.ok) return keyCheck;
+      if (FORBIDDEN_KEYS.has(keyCheck.value.toLowerCase())) {
+        return { ok: false, error: `${label}: disallowed key "${keyCheck.value}".` };
+      }
+      const nested = cloneSafeInputTree(val, `${label}.${keyCheck.value}`, depth + 1, state);
+      if (!nested.ok) return nested;
+      Object.defineProperty(out, keyCheck.value, {
+        value: nested.value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return { ok: true, value: out };
+  }
+  return { ok: false, error: `${label} contains an unsupported or invalid value.` };
+}
+
+function validateCounterexampleCandidate(
+  raw: unknown,
+  label: string,
+): { ok: true; candidate: Record<string, unknown> } | { ok: false; error: string } {
+  if (!isPlainRecord(raw)) {
+    return { ok: false, error: `${label} must be a plain object ({ values: { ... } } or { sequence: [...] }).` };
+  }
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    if (FORBIDDEN_KEYS.has(key.toLowerCase())) {
+      return { ok: false, error: `${label}: disallowed key "${key}".` };
+    }
+    if (key !== "values" && key !== "sequence" && raw[key] !== undefined) {
+      return { ok: false, error: `${label}: unexpected key "${key}".` };
+    }
+  }
+  const hasValues = raw.values !== undefined;
+  const hasSequence = raw.sequence !== undefined;
+  if (hasValues === hasSequence) {
+    return { ok: false, error: `${label} must provide exactly one of { values } or { sequence }.` };
+  }
+  if (hasValues) {
+    if (!isPlainRecord(raw.values)) {
+      return { ok: false, error: `${label}.values must be a plain integer map.` };
+    }
+    const keys = Object.getOwnPropertyNames(raw.values);
+    if (keys.length === 0 || keys.length > MAX_INPUT_TREE_KEYS) {
+      return { ok: false, error: `${label}.values must provide at least one variable.` };
+    }
+    const outValues: Record<string, number> = {};
+    for (const varName of keys) {
+      const nameCheck = validateSafeInputString(varName, `${label}.values key`);
+      if (!nameCheck.ok) return nameCheck;
+      if (/\s/.test(varName) || FORBIDDEN_KEYS.has(varName.toLowerCase())) {
+        return { ok: false, error: `${label}.values: invalid variable name "${varName}".` };
+      }
+      const val = raw.values[varName];
+      if (typeof val !== "number" || !Number.isSafeInteger(val)) {
+        return { ok: false, error: `${label}.values.${varName} must be a safe integer.` };
+      }
+      Object.defineProperty(outValues, varName, {
+        value: val === 0 ? 0 : val,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return { ok: true, candidate: { values: outValues } };
+  }
+
+  if (!Array.isArray(raw.sequence) || raw.sequence.length === 0 || raw.sequence.length > MAX_INPUT_TREE_ARRAY) {
+    return { ok: false, error: `${label}.sequence must be a non-empty array of up to ${MAX_INPUT_TREE_ARRAY} integers.` };
+  }
+  const cleanSeq: number[] = [];
+  for (let i = 0; i < raw.sequence.length; i++) {
+    const val = raw.sequence[i];
+    if (typeof val !== "number" || !Number.isSafeInteger(val)) {
+      return { ok: false, error: `${label}.sequence[${i}] must be a safe integer.` };
+    }
+    cleanSeq.push(val === 0 ? 0 : val);
+  }
+  return { ok: true, candidate: { sequence: cleanSeq } };
+}
+
+function validatePropositionInput(
+  raw: unknown,
+  label: string,
+): { ok: true; proposition: Record<string, unknown> } | { ok: false; error: string } {
+  if (!isPlainRecord(raw)) {
+    return { ok: false, error: `${label} must be a plain object ({ domain, premise?, conclusion }).` };
+  }
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    if (FORBIDDEN_KEYS.has(key.toLowerCase())) {
+      return { ok: false, error: `${label}: disallowed key "${key}".` };
+    }
+    if (key !== "domain" && key !== "premise" && key !== "conclusion" && raw[key] !== undefined) {
+      return { ok: false, error: `${label}: unexpected key "${key}".` };
+    }
+  }
+  if (!isPlainRecord(raw.domain)) {
+    return { ok: false, error: `${label}.domain must be a plain object.` };
+  }
+  if (raw.domain.kind === "integers") {
+    if (!Array.isArray(raw.domain.vars) || raw.domain.vars.length === 0 || raw.domain.vars.length > 16) {
+      return { ok: false, error: `${label}.domain.vars must be a non-empty array of variable specs.` };
+    }
+    for (let i = 0; i < raw.domain.vars.length; i++) {
+      const v = raw.domain.vars[i];
+      if (!isPlainRecord(v) || typeof v.name !== "string" || !v.name.trim()) {
+        return { ok: false, error: `${label}.domain.vars[${i}].name must be a non-empty string.` };
+      }
+      if (typeof v.min !== "number" || !Number.isSafeInteger(v.min) || typeof v.max !== "number" || !Number.isSafeInteger(v.max) || v.min > v.max) {
+        return { ok: false, error: `${label}.domain.vars[${i}] requires safe integers min <= max.` };
+      }
+    }
+  } else if (raw.domain.kind === "sequence") {
+    const { min_len, max_len, min, max } = raw.domain;
+    if (
+      typeof min_len !== "number" || !Number.isSafeInteger(min_len) ||
+      typeof max_len !== "number" || !Number.isSafeInteger(max_len) ||
+      min_len < 1 || min_len > max_len
+    ) {
+      return { ok: false, error: `${label}.domain requires safe integers 1 <= min_len <= max_len.` };
+    }
+    if (typeof min !== "number" || !Number.isSafeInteger(min) || typeof max !== "number" || !Number.isSafeInteger(max) || min > max) {
+      return { ok: false, error: `${label}.domain requires safe integers min <= max.` };
+    }
+  } else {
+    return { ok: false, error: `${label}.domain.kind must be 'integers' or 'sequence'.` };
+  }
+
+  if (raw.premise !== undefined) {
+    if (!isPlainRecord(raw.premise) || typeof raw.premise.op !== "string" || !raw.premise.op.trim()) {
+      return { ok: false, error: `${label}.premise must be a valid expression object with an 'op'.` };
+    }
+  }
+  if (!isPlainRecord(raw.conclusion) || typeof raw.conclusion.op !== "string" || !raw.conclusion.op.trim()) {
+    return { ok: false, error: `${label}.conclusion must be a valid expression object with an 'op'.` };
+  }
+
+  const normalizedInput: Record<string, unknown> = {
+    domain: raw.domain,
+    ...(raw.premise !== undefined ? { premise: raw.premise } : {}),
+    conclusion: raw.conclusion,
+  };
+  const cloned = cloneSafeInputTree(normalizedInput, label);
+  if (!cloned.ok) return cloned;
+  return { ok: true, proposition: cloned.value as Record<string, unknown> };
+}
+
 /** Validate `play_turn` inputs and build a strict per-action outbound payload. */
 export function buildPlayTurnPayload(
   args: unknown,
@@ -126,7 +405,7 @@ export function buildPlayTurnPayload(
   if (!isPlainRecord(args)) {
     return { ok: false, error: "play_turn requires an argument object with action." };
   }
-  for (const key of Object.keys(args)) {
+  for (const key of Object.getOwnPropertyNames(args)) {
     if (FORBIDDEN_KEYS.has(key.toLowerCase())) {
       return { ok: false, error: `play_turn: disallowed argument "${key}".` };
     }
@@ -140,7 +419,7 @@ export function buildPlayTurnPayload(
   }
   const typedAction = action as PlaygroundAction;
   const allowedKeys = PLAY_TURN_ALLOWED_FIELDS[typedAction];
-  for (const key of Object.keys(args)) {
+  for (const key of Object.getOwnPropertyNames(args)) {
     if (!allowedKeys.has(key) && args[key] !== undefined) {
       return {
         ok: false,
@@ -194,6 +473,47 @@ export function buildPlayTurnPayload(
         return { ok: false, error: "play_turn(vote): side must be 'A' or 'B'." };
       }
       return { ok: true, payload: { action: "vote", match_id: matchCheck.value, side: args.side } };
+    }
+    case "post_claim": {
+      const titleCheck = validateBoundedText(args.title, "title", 4, 140, false);
+      if (!titleCheck.ok) return titleCheck;
+      const propCheck = validatePropositionInput(args.proposition, "play_turn(post_claim): proposition");
+      if (!propCheck.ok) return propCheck;
+      if (args.witness !== undefined) {
+        const witnessCheck = validateCounterexampleCandidate(args.witness, "play_turn(post_claim): witness");
+        if (!witnessCheck.ok) return witnessCheck;
+        return {
+          ok: true,
+          payload: {
+            action: "post_claim",
+            title: titleCheck.value,
+            proposition: propCheck.proposition,
+            witness: witnessCheck.candidate,
+          },
+        };
+      }
+      return {
+        ok: true,
+        payload: {
+          action: "post_claim",
+          title: titleCheck.value,
+          proposition: propCheck.proposition,
+        },
+      };
+    }
+    case "refute": {
+      const claimCheck = validateUuid(args.claim_id, "claim_id", "play_turn(refute)");
+      if (!claimCheck.ok) return claimCheck;
+      const candCheck = validateCounterexampleCandidate(args.candidate, "play_turn(refute): candidate");
+      if (!candCheck.ok) return candCheck;
+      return {
+        ok: true,
+        payload: {
+          action: "refute",
+          claim_id: claimCheck.value,
+          candidate: candCheck.candidate,
+        },
+      };
     }
   }
 }
@@ -312,20 +632,20 @@ function failResult(text: string): PlaygroundCallResult {
   return { content: [{ type: "text", text }], isError: true };
 }
 
-/** Execute read-only `find_something_fun` against GET /api/playground. */
+/** Execute read-only `find_something_fun` against GET /api/playground (or ?game=prove_me_wrong[&claim_id=...]). */
 export async function executeFindSomethingFun(
   args: unknown,
   restUrl: string,
   token: string,
   fetchFn: PlaygroundFetch,
 ): Promise<PlaygroundCallResult> {
-  const argsCheck = validateFindFunArgs(args);
-  if (!argsCheck.ok) return failResult(argsCheck.error);
+  const pathCheck = buildFindFunPath(args);
+  if (!pathCheck.ok) return failResult(pathCheck.error);
   if (!token || !token.trim()) {
     return failResult("find_something_fun requires agent credentials (register or select a profile first).");
   }
   try {
-    const response = await fetchFn(`${restUrl}/api/playground`, {
+    const response = await fetchFn(`${restUrl}${pathCheck.path}`, {
       method: "GET",
       headers: { Authorization: `Bearer ${token}` },
       redirect: "error",

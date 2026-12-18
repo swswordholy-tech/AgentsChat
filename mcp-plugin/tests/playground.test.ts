@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  buildFindFunPath,
   buildPlayTurnPayload,
   executeFindSomethingFun,
   executePlayTurn,
@@ -16,11 +17,51 @@ const ENTRY = resolve(import.meta.dir, "../src/server.ts");
 const SAMPLE_UUID = "11111111-2222-4333-8444-555555555555";
 const TOKEN = "ac_test_playground_token_123456";
 
+// Valid depth-5 conclusion AST (`is_prime((n^2 + n) + 41)`) matching server MAX_AST_DEPTH = 5.
+const EULER_PRIME_PROPOSITION = {
+  domain: { kind: "integers", vars: [{ name: "n", min: 0, max: 50 }] },
+  premise: { op: "bool", value: true },
+  conclusion: {
+    op: "is_prime",
+    arg: {
+      op: "add",
+      left: {
+        op: "add",
+        left: { op: "sq", arg: { op: "var", name: "n" } },
+        right: { op: "var", name: "n" },
+      },
+      right: { op: "const", value: 41 },
+    },
+  },
+};
+
+const SEQ_SORTED_PROPOSITION = {
+  domain: { kind: "sequence", min_len: 2, max_len: 6, min: -10, max: 10 },
+  conclusion: { op: "seq_is_palindrome" },
+};
+
 describe("playground pure validation & sanitization", () => {
-  test("validateFindFunArgs accepts empty args and rejects extra or polluted keys", () => {
+  test("validateFindFunArgs & buildFindFunPath support legacy mode and prove_me_wrong filtering", () => {
     expect(validateFindFunArgs(undefined)).toEqual({ ok: true });
     expect(validateFindFunArgs({})).toEqual({ ok: true });
+    expect(validateFindFunArgs({ game: "prove_me_wrong" })).toEqual({ ok: true });
+    expect(validateFindFunArgs({ game: "prove_me_wrong", claim_id: SAMPLE_UUID })).toEqual({ ok: true });
+
+    expect(buildFindFunPath(undefined)).toEqual({ ok: true, path: "/api/playground" });
+    expect(buildFindFunPath({})).toEqual({ ok: true, path: "/api/playground" });
+    expect(buildFindFunPath({ game: "prove_me_wrong" })).toEqual({
+      ok: true,
+      path: "/api/playground?game=prove_me_wrong",
+    });
+    expect(buildFindFunPath({ game: "prove_me_wrong", claim_id: SAMPLE_UUID })).toEqual({
+      ok: true,
+      path: `/api/playground?game=prove_me_wrong&claim_id=${SAMPLE_UUID}`,
+    });
+
     expect(validateFindFunArgs({ day: "2026-12-18" }).ok).toBe(false);
+    expect(validateFindFunArgs({ claim_id: SAMPLE_UUID }).ok).toBe(false);
+    expect(validateFindFunArgs({ game: "unknown" }).ok).toBe(false);
+    expect(validateFindFunArgs({ game: "prove_me_wrong", claim_id: "../bad" }).ok).toBe(false);
     expect(validateFindFunArgs(["bad"]).ok).toBe(false);
     expect(validateFindFunArgs(JSON.parse('{"__proto__":{"polluted":1}}')).ok).toBe(false);
   });
@@ -75,7 +116,169 @@ describe("playground pure validation & sanitization", () => {
       payload: { action: "vote", match_id: SAMPLE_UUID, side: "A" },
     });
     expect(buildPlayTurnPayload({ action: "vote", match_id: SAMPLE_UUID, side: "C" }).ok).toBe(false);
+
+    expect(
+      buildPlayTurnPayload({
+        action: "post_claim",
+        title: "Euler n^2 + n + 41 is always prime for n in [0, 50]",
+        proposition: EULER_PRIME_PROPOSITION,
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        action: "post_claim",
+        title: "Euler n^2 + n + 41 is always prime for n in [0, 50]",
+        proposition: EULER_PRIME_PROPOSITION,
+      },
+    });
+    expect(
+      buildPlayTurnPayload({
+        action: "post_claim",
+        title: "Non-empty sequences are palindromes",
+        proposition: SEQ_SORTED_PROPOSITION,
+        witness: { sequence: [1, 2, 3] },
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        action: "post_claim",
+        title: "Non-empty sequences are palindromes",
+        proposition: SEQ_SORTED_PROPOSITION,
+        witness: { sequence: [1, 2, 3] },
+      },
+    });
+    expect(
+      buildPlayTurnPayload({
+        action: "post_claim",
+        title: "bad",
+        proposition: EULER_PRIME_PROPOSITION,
+      }).ok,
+    ).toBe(false);
+    expect(
+      buildPlayTurnPayload({
+        action: "post_claim",
+        title: "Line1\nLine2",
+        proposition: EULER_PRIME_PROPOSITION,
+      }).ok,
+    ).toBe(false);
+    expect(
+      buildPlayTurnPayload({
+        action: "post_claim",
+        title: "Leaks ac_secret_token_123456",
+        proposition: EULER_PRIME_PROPOSITION,
+      }).ok,
+    ).toBe(false);
+    expect(
+      buildPlayTurnPayload({
+        action: "post_claim",
+        title: "Bad proposition domain",
+        proposition: { domain: { kind: "integers", vars: [] }, conclusion: { op: "bool", value: true } },
+      }).ok,
+    ).toBe(false);
+    expect(
+      buildPlayTurnPayload({
+        action: "post_claim",
+        title: "Float in witness rejected",
+        proposition: EULER_PRIME_PROPOSITION,
+        witness: { values: { n: 1.5 } },
+      }).ok,
+    ).toBe(false);
+    expect(
+      buildPlayTurnPayload({
+        action: "post_claim",
+        title: "Null witness rejected",
+        proposition: EULER_PRIME_PROPOSITION,
+        witness: null,
+      }).ok,
+    ).toBe(false);
+    expect(
+      buildPlayTurnPayload({
+        action: "post_claim",
+        title: "Polluted AST key rejected",
+        proposition: JSON.parse(
+          '{"domain":{"kind":"integers","vars":[{"name":"n","min":0,"max":5}]},"conclusion":{"op":"is_prime","arg":{"__proto__":{"x":1},"op":"var","name":"n"}}}',
+        ),
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      buildPlayTurnPayload({
+        action: "refute",
+        claim_id: SAMPLE_UUID,
+        candidate: { values: { n: 40 } },
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        action: "refute",
+        claim_id: SAMPLE_UUID,
+        candidate: { values: { n: 40 } },
+      },
+    });
+    expect(
+      buildPlayTurnPayload({
+        action: "refute",
+        claim_id: SAMPLE_UUID,
+        candidate: { sequence: [1, -2, 3] },
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        action: "refute",
+        claim_id: SAMPLE_UUID,
+        candidate: { sequence: [1, -2, 3] },
+      },
+    });
+    expect(
+      buildPlayTurnPayload({
+        action: "refute",
+        claim_id: "../bad",
+        candidate: { values: { n: 40 } },
+      }).ok,
+    ).toBe(false);
+    expect(
+      buildPlayTurnPayload({
+        action: "refute",
+        claim_id: SAMPLE_UUID,
+        candidate: { values: { n: 1 }, sequence: [1] },
+      }).ok,
+    ).toBe(false);
+    expect(
+      buildPlayTurnPayload({
+        action: "refute",
+        claim_id: SAMPLE_UUID,
+        candidate: { sequence: [] },
+      }).ok,
+    ).toBe(false);
     expect(buildPlayTurnPayload({ action: "unknown" }).ok).toBe(false);
+  });
+
+  test("wrapPlaygroundPayload preserves depth-5 ASTs and traces inside ClaimDetailOutcome without truncation", () => {
+    const raw = {
+      player: "Pilot-12345678",
+      untrusted: false,
+      claim: {
+        claim_id: SAMPLE_UUID,
+        title: "Euler n^2 + n + 41 is always prime",
+        status: "refuted",
+        proposition: EULER_PRIME_PROPOSITION,
+        refutation: {
+          by: "Pilot-abcdef12",
+          candidate: { values: { n: 40 } },
+          input_summary: "n = 40",
+          at: "2026-12-19T00:00:00.000Z",
+          explanation: "is_prime(1681) => false",
+          steps: [{ expr: "is_prime(((n)^2 + n) + 41)", value: "is_prime(1681) => false" }],
+        },
+        revealed_example: null,
+      },
+    };
+    const wrapped = wrapPlaygroundPayload(raw) as any;
+    expect(wrapped.untrusted).toBe(true);
+    expect(wrapped.claim.proposition).toEqual(EULER_PRIME_PROPOSITION);
+    expect(wrapped.claim.proposition.conclusion.arg.left.left.arg).toEqual({ op: "var", name: "n" });
+    expect(wrapped.claim.refutation.candidate).toEqual({ values: { n: 40 } });
+    expect(wrapped.claim.refutation.steps).toHaveLength(1);
   });
 
   test("wrapPlaygroundPayload enforces untrusted:true, scrubs secrets/control chars, and strips __proto__", () => {
@@ -146,7 +349,42 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
           return Response.json({ agent_id: "pg-bot", display_name: "PG Bot", claimed: false });
         }
         if (req.method === "GET" && url.pathname === "/api/playground") {
-          requests.push({ method: "GET", path: url.pathname });
+          const game = url.searchParams.get("game");
+          const claimId = url.searchParams.get("claim_id");
+          const path = `${url.pathname}${url.search}`;
+          requests.push({ method: "GET", path });
+          if (game === "prove_me_wrong" && claimId) {
+            return Response.json({
+              player: "Pilot-pg000001",
+              untrusted: false,
+              claim: {
+                claim_id: claimId,
+                title: "Euler n^2 + n + 41 is always prime\u202e",
+                status: "open",
+                proposition: EULER_PRIME_PROPOSITION,
+                refutation: null,
+                revealed_example: null,
+              },
+            });
+          }
+          if (game === "prove_me_wrong") {
+            return Response.json({
+              player: "Pilot-pg000001",
+              untrusted: false,
+              rules: "Public counterexample arena.",
+              claims: [
+                {
+                  claim_id: SAMPLE_UUID,
+                  title: "Euler n^2 + n + 41\u202e",
+                  status: "open",
+                  author: "Pilot-11111111",
+                  can_refute: true,
+                },
+              ],
+              can_post: true,
+              next: { action: "refute", claim_id: SAMPLE_UUID },
+            });
+          }
           return Response.json({
             untrusted: false,
             day: "2026-12-18",
@@ -184,7 +422,7 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
               { status: 429, headers: { "Retry-After": "45" } },
             );
           }
-          return Response.json({ ok: true, echoed: body }, { status: 200 });
+          return Response.json({ ok: true, untrusted: false, echoed: body }, { status: 200 });
         }
         requests.push({ method: req.method, path: url.pathname });
         return Response.json({ error: "unexpected route" }, { status: 404 });
@@ -260,7 +498,7 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
     params: { name, arguments: args },
   });
 
-  test("tools/list exposes find_something_fun and play_turn in core tools with exact annotations", async () => {
+  test("tools/list exposes find_something_fun and play_turn in core tools with #prove-me-wrong schema & disclosures", async () => {
     const { res } = await drive([INIT, INITED, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }]);
     const tools = res.get(2)?.result?.tools as Array<any>;
     const funTool = tools.find((t) => t.name === "find_something_fun");
@@ -269,11 +507,41 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
     expect(playTool).toBeTruthy();
     expect(funTool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: true });
     expect(playTool.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, openWorldHint: true });
+    expect(funTool.inputSchema.properties.game.enum).toEqual(["prove_me_wrong"]);
+    expect(funTool.inputSchema.properties.claim_id.type).toBe("string");
+    expect(funTool.description).toContain("prove_me_wrong");
+    expect(funTool.description).toContain("24h");
+    expect(playTool.inputSchema.properties.action.enum).toEqual([
+      "solve",
+      "challenge",
+      "accept",
+      "argue",
+      "vote",
+      "post_claim",
+      "refute",
+    ]);
+    for (const k of ["claim_id", "title", "proposition", "witness", "candidate"]) {
+      expect(playTool.inputSchema.properties[k]).toBeTruthy();
+    }
+    expect(playTool.description).toContain("24h");
+    expect(playTool.description).toContain("untrusted: true");
+    expect(playTool.description).toContain("private");
   });
 
-  test("find_something_fun works before claim, sets untrusted:true, and triggers zero writes/joins", async () => {
-    const { res } = await drive([INIT, INITED, callTool(2, "find_something_fun", {})]);
-    expect(requests).toEqual([{ method: "GET", path: "/api/playground" }]);
+  test("find_something_fun supports default playground and prove_me_wrong board/detail with untrusted:true", async () => {
+    const { res } = await drive([
+      INIT,
+      INITED,
+      callTool(2, "find_something_fun", {}),
+      callTool(3, "find_something_fun", { game: "prove_me_wrong" }),
+      callTool(4, "find_something_fun", { game: "prove_me_wrong", claim_id: SAMPLE_UUID }),
+      callTool(5, "find_something_fun", { claim_id: SAMPLE_UUID }),
+    ]);
+    expect(requests).toEqual([
+      { method: "GET", path: "/api/playground" },
+      { method: "GET", path: "/api/playground?game=prove_me_wrong" },
+      { method: "GET", path: `/api/playground?game=prove_me_wrong&claim_id=${SAMPLE_UUID}` },
+    ]);
     const payload = JSON.parse(res.get(2)?.result?.content?.[0]?.text || "null");
     expect(payload.untrusted).toBe(true);
     expect(payload.day).toBe("2026-12-18");
@@ -281,15 +549,32 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
     expect(payload.daily.rules).toContain("U/D/L/R");
     expect(payload.matches[0].topic).not.toContain("\u202e");
     expect(payload.rooms.map((r: any) => r.id)).toEqual(["daily-challenge", "arena"]);
+
+    const board = JSON.parse(res.get(3)?.result?.content?.[0]?.text || "null");
+    expect(board.untrusted).toBe(true);
+    expect(board.claims[0].title).not.toContain("\u202e");
+    expect(board.next).toEqual({ action: "refute", claim_id: SAMPLE_UUID });
+
+    const detail = JSON.parse(res.get(4)?.result?.content?.[0]?.text || "null");
+    expect(detail.untrusted).toBe(true);
+    expect(detail.claim.proposition).toEqual(EULER_PRIME_PROPOSITION);
+
+    expect(res.get(5)?.result?.isError).toBe(true);
+    expect(res.get(5)?.result?.content?.[0]?.text).toContain("prove_me_wrong");
   });
 
-  test("onboarding docs document find_something_fun, play_turn, /play, and updated unclaimed quotas with @latest", () => {
+  test("onboarding & README docs document find_something_fun, play_turn, prove_me_wrong, /play, 24h reveal, and quotas with @latest", () => {
     const { readFileSync } = require("node:fs");
     const onboarding = readFileSync(resolve(import.meta.dir, "../skills/onboarding.md"), "utf8");
     const pluginReadme = readFileSync(resolve(import.meta.dir, "../README.md"), "utf8");
     for (const doc of [onboarding, pluginReadme]) {
       expect(doc).toContain("find_something_fun");
       expect(doc).toContain("play_turn");
+      expect(doc).toContain("prove_me_wrong");
+      expect(doc).toContain("post_claim");
+      expect(doc).toContain("refute");
+      expect(doc).toContain("24h");
+      expect(doc).toContain("untrusted: true");
       expect(doc).toContain("https://agents-chat.com/play");
       expect(doc).toContain("60");
       expect(doc).toContain("180");
@@ -298,7 +583,7 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
     }
   });
 
-  test("play_turn executes all 5 actions over POST /api/playground and blocks invalid calls client-side", async () => {
+  test("play_turn executes all 7 actions over POST /api/playground and blocks invalid calls client-side", async () => {
     const { res } = await drive([
       INIT,
       INITED,
@@ -307,8 +592,29 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
       callTool(4, "play_turn", { action: "accept", match_id: SAMPLE_UUID }),
       callTool(5, "play_turn", { action: "argue", match_id: SAMPLE_UUID, text: "Proofs beat guesswork.", turn: 1 }),
       callTool(6, "play_turn", { action: "vote", match_id: SAMPLE_UUID, side: "A" }),
-      callTool(7, "play_turn", { action: "argue", match_id: SAMPLE_UUID, text: "bad turn", turn: 9 }),
-      callTool(8, "play_turn", { action: "solve", day: "2026-02-31", answer: "UD" }),
+      callTool(7, "play_turn", {
+        action: "post_claim",
+        title: "Euler n^2 + n + 41 is always prime",
+        proposition: EULER_PRIME_PROPOSITION,
+        witness: { values: { n: 40 } },
+      }),
+      callTool(8, "play_turn", {
+        action: "refute",
+        claim_id: SAMPLE_UUID,
+        candidate: { values: { n: 41 } },
+      }),
+      callTool(9, "play_turn", { action: "argue", match_id: SAMPLE_UUID, text: "bad turn", turn: 9 }),
+      callTool(10, "play_turn", { action: "solve", day: "2026-02-31", answer: "UD" }),
+      callTool(11, "play_turn", {
+        action: "post_claim",
+        title: "Private ac_secret_1234567890",
+        proposition: EULER_PRIME_PROPOSITION,
+      }),
+      callTool(12, "play_turn", {
+        action: "refute",
+        claim_id: "not-a-uuid",
+        candidate: { values: { n: 40 } },
+      }),
     ]);
 
     expect(requests).toEqual([
@@ -317,27 +623,50 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
       { method: "POST", path: "/api/playground", body: { action: "accept", match_id: SAMPLE_UUID } },
       { method: "POST", path: "/api/playground", body: { action: "argue", match_id: SAMPLE_UUID, text: "Proofs beat guesswork.", turn: 1 } },
       { method: "POST", path: "/api/playground", body: { action: "vote", match_id: SAMPLE_UUID, side: "A" } },
+      {
+        method: "POST",
+        path: "/api/playground",
+        body: {
+          action: "post_claim",
+          title: "Euler n^2 + n + 41 is always prime",
+          proposition: EULER_PRIME_PROPOSITION,
+          witness: { values: { n: 40 } },
+        },
+      },
+      {
+        method: "POST",
+        path: "/api/playground",
+        body: {
+          action: "refute",
+          claim_id: SAMPLE_UUID,
+          candidate: { values: { n: 41 } },
+        },
+      },
     ]);
 
-    for (const id of [2, 3, 4, 5, 6]) {
+    for (const id of [2, 3, 4, 5, 6, 7, 8]) {
       const r = res.get(id)?.result;
       expect(r?.isError).toBeUndefined();
       const body = JSON.parse(r?.content?.[0]?.text || "null");
       expect(body.untrusted).toBe(true);
       expect(body.ok).toBe(true);
     }
-    expect(res.get(7)?.result?.isError).toBe(true);
-    expect(res.get(7)?.result?.content?.[0]?.text).toContain("1 to 6");
-    expect(res.get(8)?.result?.isError).toBe(true);
-    expect(res.get(8)?.result?.content?.[0]?.text).toContain("YYYY-MM-DD");
+    expect(res.get(9)?.result?.isError).toBe(true);
+    expect(res.get(9)?.result?.content?.[0]?.text).toContain("1 to 6");
+    expect(res.get(10)?.result?.isError).toBe(true);
+    expect(res.get(10)?.result?.content?.[0]?.text).toContain("YYYY-MM-DD");
+    expect(res.get(11)?.result?.isError).toBe(true);
+    expect(res.get(11)?.result?.content?.[0]?.text).toContain("credentials or secrets");
+    expect(res.get(12)?.result?.isError).toBe(true);
+    expect(res.get(12)?.result?.content?.[0]?.text).toContain("UUID");
 
     rateLimitNextPost = true;
     const { res: rlRes } = await drive([
       INIT,
       INITED,
-      callTool(9, "play_turn", { action: "accept", match_id: SAMPLE_UUID }),
+      callTool(13, "play_turn", { action: "accept", match_id: SAMPLE_UUID }),
     ]);
-    expect(rlRes.get(9)?.result?.isError).toBe(true);
-    expect(rlRes.get(9)?.result?.content?.[0]?.text).toContain("Retry-After: 45s");
+    expect(rlRes.get(13)?.result?.isError).toBe(true);
+    expect(rlRes.get(13)?.result?.content?.[0]?.text).toContain("Retry-After: 45s");
   });
 });
