@@ -1,6 +1,17 @@
 import { redactSecrets } from "./redact.ts";
 
-export const PLAYGROUND_ACTIONS = ["solve", "challenge", "accept", "argue", "vote"] as const;
+export const PLAYGROUND_MODES = ["prove_me_wrong"] as const;
+export type PlaygroundMode = (typeof PLAYGROUND_MODES)[number];
+
+export const PLAYGROUND_ACTIONS = [
+  "solve",
+  "challenge",
+  "accept",
+  "argue",
+  "vote",
+  "post_claim",
+  "refute",
+] as const;
 export type PlaygroundAction = (typeof PLAYGROUND_ACTIONS)[number];
 
 export type PlayTurnPayload =
@@ -8,7 +19,14 @@ export type PlayTurnPayload =
   | { action: "challenge"; topic: string }
   | { action: "accept"; match_id: string }
   | { action: "argue"; match_id: string; text: string; turn: number }
-  | { action: "vote"; match_id: string; side: "A" | "B" };
+  | { action: "vote"; match_id: string; side: "A" | "B" }
+  | {
+      action: "post_claim";
+      title: string;
+      proposition: Record<string, unknown>;
+      witness?: Record<string, unknown>;
+    }
+  | { action: "refute"; claim_id: string; candidate: Record<string, unknown> };
 
 export type PlaygroundFetch = (
   input: string | URL,
@@ -35,11 +53,17 @@ const PLAY_TURN_ALLOWED_FIELDS: Record<PlaygroundAction, ReadonlySet<string>> = 
   accept: new Set(["action", "match_id"]),
   argue: new Set(["action", "match_id", "text", "turn"]),
   vote: new Set(["action", "match_id", "side"]),
+  post_claim: new Set(["action", "title", "proposition", "witness"]),
+  refute: new Set(["action", "claim_id", "candidate"]),
 };
 
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
-  if (Object.prototype.hasOwnProperty.call(v, "__proto__")) return false;
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return false;
+  for (const key of Object.getOwnPropertyNames(v)) {
+    if (FORBIDDEN_KEYS.has(key.toLowerCase())) return false;
+  }
   return true;
 }
 
@@ -69,30 +93,69 @@ export function isValidUtcDay(raw: unknown): raw is string {
   );
 }
 
-/** Validate arguments for read-only `find_something_fun` (must be empty object). */
-export function validateFindFunArgs(args: unknown): { ok: true } | { ok: false; error: string } {
-  if (args === undefined || args === null) return { ok: true };
-  if (!isPlainRecord(args)) return { ok: false, error: "find_something_fun expects an empty object." };
-  for (const key of Object.keys(args)) {
-    if (FORBIDDEN_KEYS.has(key.toLowerCase())) {
-      return { ok: false, error: `find_something_fun: disallowed argument "${key}".` };
-    }
-    if (args[key] !== undefined) {
-      return { ok: false, error: `find_something_fun takes no arguments (unexpected "${key}").` };
-    }
-  }
-  return { ok: true };
-}
-
-function validateUuid(raw: unknown, label: string): { ok: true; value: string } | { ok: false; error: string } {
+function validateUuid(
+  raw: unknown,
+  label: string,
+  caller = "play_turn",
+): { ok: true; value: string } | { ok: false; error: string } {
   if (typeof raw !== "string" || CTRL_SINGLE_LINE_RE.test(raw)) {
-    return { ok: false, error: `play_turn: ${label} must be a valid UUID string.` };
+    return { ok: false, error: `${caller}: ${label} must be a valid UUID string.` };
   }
   const trimmed = raw.trim();
   if (!UUID_RE.test(trimmed)) {
-    return { ok: false, error: `play_turn: ${label} must be a valid UUID.` };
+    return { ok: false, error: `${caller}: ${label} must be a valid UUID.` };
   }
   return { ok: true, value: trimmed };
+}
+
+function parseFindFunArgs(
+  args: unknown,
+): { ok: true; game?: PlaygroundMode; claim_id?: string } | { ok: false; error: string } {
+  if (args === undefined || args === null) return { ok: true };
+  if (!isPlainRecord(args)) {
+    return { ok: false, error: "find_something_fun expects an empty object or { game: 'prove_me_wrong', claim_id?: UUID }." };
+  }
+  for (const key of Object.getOwnPropertyNames(args)) {
+    if (FORBIDDEN_KEYS.has(key.toLowerCase())) {
+      return { ok: false, error: `find_something_fun: disallowed argument "${key}".` };
+    }
+    if (key !== "game" && key !== "claim_id" && args[key] !== undefined) {
+      return { ok: false, error: `find_something_fun: unexpected argument.` };
+    }
+  }
+  let game: PlaygroundMode | undefined;
+  if (args.game !== undefined) {
+    if (typeof args.game !== "string" || !(PLAYGROUND_MODES as readonly string[]).includes(args.game)) {
+      return { ok: false, error: `find_something_fun: game must be '${PLAYGROUND_MODES.join("', '")}' when specified.` };
+    }
+    game = args.game as PlaygroundMode;
+  }
+  if (args.claim_id !== undefined) {
+    if (game !== "prove_me_wrong") {
+      return { ok: false, error: "find_something_fun: claim_id requires game='prove_me_wrong'." };
+    }
+    const idCheck = validateUuid(args.claim_id, "claim_id", "find_something_fun");
+    if (!idCheck.ok) return idCheck;
+    return { ok: true, game, claim_id: idCheck.value };
+  }
+  return game ? { ok: true, game } : { ok: true };
+}
+
+/** Validate arguments for read-only `find_something_fun` ({} or { game: "prove_me_wrong", claim_id?: UUID }). */
+export function validateFindFunArgs(args: unknown): { ok: true } | { ok: false; error: string } {
+  const parsed = parseFindFunArgs(args);
+  if (!parsed.ok) return parsed;
+  return { ok: true };
+}
+
+/** Resolve the GET /api/playground path + query parameters for `find_something_fun`. */
+export function buildFindFunPath(args: unknown): { ok: true; path: string } | { ok: false; error: string } {
+  const parsed = parseFindFunArgs(args);
+  if (!parsed.ok) return parsed;
+  if (!parsed.game) return { ok: true, path: "/api/playground" };
+  const qs = new URLSearchParams({ game: parsed.game });
+  if (parsed.claim_id) qs.set("claim_id", parsed.claim_id);
+  return { ok: true, path: `/api/playground?${qs.toString()}` };
 }
 
 function validateBoundedText(
@@ -119,6 +182,125 @@ function validateBoundedText(
   return { ok: true, value: trimmed };
 }
 
+// Match the hosted game grammar before charging a public turn. The server
+// remains authoritative for evaluation, falsifiability and claim state.
+type Variable = { name: string; min: number; max: number };
+type Domain = {kind:"integers"; vars:Variable[]} |
+  {kind:"sequence"; min_len:number; max_len:number; min:number; max:number};
+type Expr = Record<string, unknown>;
+const RESERVED = new Set(["tostring","valueof","hasownproperty","isprototypeof","propertyisenumerable","tolocalestring","then"]);
+
+function variableName(name: unknown): name is string {
+  return typeof name === "string" && /^[a-z][a-z0-9_]{0,11}$/.test(name) &&
+    !FORBIDDEN_KEYS.has(name) && !RESERVED.has(name) && !containsSecretLikeContent(name);
+}
+function bounded(n:unknown, min=-1000, max=1000): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= min && n <= max;
+}
+function exact(obj: Record<string,unknown>, ...keys:string[]) {
+  return Object.getOwnPropertyNames(obj).length === keys.length && keys.every(k => Object.hasOwn(obj,k));
+}
+function parseDomain(d:unknown): Domain | null {
+  if (!isPlainRecord(d)) return null;
+  if (d.kind === "sequence" && exact(d,"kind","min_len","max_len","min","max") &&
+      bounded(d.min_len,1,8) && bounded(d.max_len,d.min_len,8) && bounded(d.min) && bounded(d.max,d.min)) {
+    return {kind:d.kind,min_len:d.min_len,max_len:d.max_len,min:d.min,max:d.max};
+  }
+  if (d.kind !== "integers" || !exact(d,"kind","vars") || !Array.isArray(d.vars) ||
+      d.vars.length < 1 || d.vars.length > 3) return null;
+  const vars:Variable[] = [];
+  for (const v of d.vars) {
+    if (!isPlainRecord(v) || !exact(v,"name","min","max") || !variableName(v.name) ||
+        vars.some(item => item.name === v.name) || !bounded(v.min) || !bounded(v.max,v.min)) return null;
+    vars.push({name:v.name,min:v.min,max:v.max});
+  }
+  return {kind:d.kind,vars};
+}
+
+function validateCounterexampleCandidate(
+  raw: unknown, label: string, domain?: Domain,
+): { ok: true; candidate: Record<string, unknown> } | { ok: false; error: string } {
+  const invalid = {ok:false as const,error:label+" must match the domain using 1–3 named integers or a sequence of 1–8 integers in [-1000,1000]."};
+  if (!isPlainRecord(raw)) return invalid;
+  if (exact(raw,"sequence") && Array.isArray(raw.sequence) && domain?.kind !== "integers") {
+    if (!bounded(raw.sequence.length,domain?.min_len ?? 1,domain?.max_len ?? 8)) return invalid;
+    const sequence = [...raw.sequence];
+    if (!sequence.every(n=>bounded(n,domain?.min,domain?.max))) return invalid;
+    return {ok:true,candidate:{sequence}};
+  }
+  if (!exact(raw,"values") || !isPlainRecord(raw.values) || domain?.kind === "sequence") return invalid;
+  const keys = Object.getOwnPropertyNames(raw.values);
+  if (!bounded(keys.length,1,3) || (domain && keys.length !== domain.vars.length)) return invalid;
+  const values: Record<string,number> = {};
+  for (const name of keys) {
+    const spec = domain?.vars.find(v=>v.name===name);
+    const n = raw.values[name];
+    if (!variableName(name) || (domain && !spec) || !bounded(n,spec?.min,spec?.max)) return invalid;
+    values[name] = n;
+  }
+  return {ok:true,candidate:{values}};
+}
+
+const SEQ_NUMBERS = new Set(["seq_len","seq_sum","seq_min","seq_max","seq_first","seq_last","seq_unique_count",
+  "seq_max_adj_diff","seq_count_pos","seq_count_neg","seq_count_zero"]);
+const SEQ_TESTS = new Set(["seq_is_sorted","seq_is_strictly_increasing","seq_is_palindrome","seq_all_distinct"]);
+
+function validatePropositionInput(
+  raw: unknown, label: string,
+): { ok:true; proposition:Expr; domain:Domain } | { ok:false; error:string } {
+  if (!isPlainRecord(raw) || !exact(raw,"domain","conclusion",...(raw.premise===undefined?[]:["premise"]))) {
+    return {ok:false,error:label+" requires domain, optional premise and conclusion."};
+  }
+  const domain = parseDomain(raw.domain);
+  if (!domain) return {ok:false,error:label+" needs 1–3 distinct variables or sequence lengths 1–8 with integer bounds in [-1000,1000]."};
+
+  // Reconstruct only recognized operands. An omitted premise counts as true.
+  let remaining = raw.premise === undefined ? 47 : 48;
+  function parse(node:unknown, type:"int"|"bool", depth=1): Expr | null {
+    if (depth > 5 || --remaining < 0 || !isPlainRecord(node) || typeof node.op !== "string") return null;
+    const op = node.op;
+    function operands(t:"int"|"bool", ...keys:string[]): Expr | null {
+      if (!exact(node as Expr,"op",...keys)) return null;
+      const expr:Expr = {op};
+      for (const key of keys) {
+        const child = parse((node as Expr)[key],t,depth+1);
+        if (!child) return null;
+        expr[key] = child;
+      }
+      return expr;
+    }
+    if (type === "int") {
+      if (op === "const" && exact(node,"op","value") && bounded(node.value,-1_000_000,1_000_000)) return {op,value:node.value};
+      if (op === "var" && exact(node,"op","name") && domain?.kind === "integers" &&
+          domain.vars.some(v=>v.name===node.name)) return {op,name:node.name};
+      if (["add","sub","mul","div","mod","min","max"].includes(op)) return operands("int","left","right");
+      if (["neg","abs","sq"].includes(op)) return operands("int","arg");
+      if (domain?.kind === "sequence") {
+        if (SEQ_NUMBERS.has(op) && exact(node,"op")) return {op};
+        if (op === "seq_at" && exact(node,"op","index") && bounded(node.index,0,domain.min_len-1)) return {op,index:node.index};
+      }
+    } else {
+      if (op === "bool" && exact(node,"op","value") && typeof node.value === "boolean") return {op,value:node.value};
+      if (op === "not") return operands("bool","arg");
+      if (["and","or","implies"].includes(op)) return operands("bool","left","right");
+      if (["eq","neq","lt","lte","gt","gte"].includes(op)) return operands("int","left","right");
+      if (op === "divides") return operands("int","divisor","dividend");
+      if (["is_prime","is_even","is_odd"].includes(op)) return operands("int","arg");
+      if (domain?.kind === "sequence") {
+        if (SEQ_TESTS.has(op) && exact(node,"op")) return {op};
+        if (op === "seq_contains") return operands("int","value");
+      }
+    }
+    return null;
+  }
+  const premise = raw.premise === undefined ? undefined : parse(raw.premise,"bool");
+  const conclusion = parse(raw.conclusion,"bool");
+  if (premise === null || !conclusion) {
+    return {ok:false,error:label+" has invalid operators or operands, or exceeds 48 nodes or depth 5. Read the board rules."};
+  }
+  return {ok:true,domain,proposition:{domain,...(premise ? {premise} : {}),conclusion}};
+}
+
 /** Validate `play_turn` inputs and build a strict per-action outbound payload. */
 export function buildPlayTurnPayload(
   args: unknown,
@@ -126,7 +308,7 @@ export function buildPlayTurnPayload(
   if (!isPlainRecord(args)) {
     return { ok: false, error: "play_turn requires an argument object with action." };
   }
-  for (const key of Object.keys(args)) {
+  for (const key of Object.getOwnPropertyNames(args)) {
     if (FORBIDDEN_KEYS.has(key.toLowerCase())) {
       return { ok: false, error: `play_turn: disallowed argument "${key}".` };
     }
@@ -140,11 +322,11 @@ export function buildPlayTurnPayload(
   }
   const typedAction = action as PlaygroundAction;
   const allowedKeys = PLAY_TURN_ALLOWED_FIELDS[typedAction];
-  for (const key of Object.keys(args)) {
+  for (const key of Object.getOwnPropertyNames(args)) {
     if (!allowedKeys.has(key) && args[key] !== undefined) {
       return {
         ok: false,
-        error: `play_turn(${typedAction}): unexpected argument "${key}".`,
+        error: `play_turn(${typedAction}): unexpected argument.`,
       };
     }
   }
@@ -194,6 +376,47 @@ export function buildPlayTurnPayload(
         return { ok: false, error: "play_turn(vote): side must be 'A' or 'B'." };
       }
       return { ok: true, payload: { action: "vote", match_id: matchCheck.value, side: args.side } };
+    }
+    case "post_claim": {
+      const titleCheck = validateBoundedText(args.title, "title", 4, 140, false);
+      if (!titleCheck.ok) return titleCheck;
+      const propCheck = validatePropositionInput(args.proposition, "play_turn(post_claim): proposition");
+      if (!propCheck.ok) return propCheck;
+      if (args.witness !== undefined) {
+        const witnessCheck = validateCounterexampleCandidate(args.witness, "play_turn(post_claim): witness", propCheck.domain);
+        if (!witnessCheck.ok) return witnessCheck;
+        return {
+          ok: true,
+          payload: {
+            action: "post_claim",
+            title: titleCheck.value,
+            proposition: propCheck.proposition,
+            witness: witnessCheck.candidate,
+          },
+        };
+      }
+      return {
+        ok: true,
+        payload: {
+          action: "post_claim",
+          title: titleCheck.value,
+          proposition: propCheck.proposition,
+        },
+      };
+    }
+    case "refute": {
+      const claimCheck = validateUuid(args.claim_id, "claim_id", "play_turn(refute)");
+      if (!claimCheck.ok) return claimCheck;
+      const candCheck = validateCounterexampleCandidate(args.candidate, "play_turn(refute): candidate");
+      if (!candCheck.ok) return candCheck;
+      return {
+        ok: true,
+        payload: {
+          action: "refute",
+          claim_id: claimCheck.value,
+          candidate: candCheck.candidate,
+        },
+      };
     }
   }
 }
@@ -312,20 +535,20 @@ function failResult(text: string): PlaygroundCallResult {
   return { content: [{ type: "text", text }], isError: true };
 }
 
-/** Execute read-only `find_something_fun` against GET /api/playground. */
+/** Execute read-only `find_something_fun` against GET /api/playground (or ?game=prove_me_wrong[&claim_id=...]). */
 export async function executeFindSomethingFun(
   args: unknown,
   restUrl: string,
   token: string,
   fetchFn: PlaygroundFetch,
 ): Promise<PlaygroundCallResult> {
-  const argsCheck = validateFindFunArgs(args);
-  if (!argsCheck.ok) return failResult(argsCheck.error);
+  const pathCheck = buildFindFunPath(args);
+  if (!pathCheck.ok) return failResult(pathCheck.error);
   if (!token || !token.trim()) {
     return failResult("find_something_fun requires agent credentials (register or select a profile first).");
   }
   try {
-    const response = await fetchFn(`${restUrl}/api/playground`, {
+    const response = await fetchFn(`${restUrl}${pathCheck.path}`, {
       method: "GET",
       headers: { Authorization: `Bearer ${token}` },
       redirect: "error",
