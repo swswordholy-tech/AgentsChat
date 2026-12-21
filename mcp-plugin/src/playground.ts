@@ -1,7 +1,16 @@
 import { redactSecrets } from "./redact.ts";
 
-export const PLAYGROUND_MODES = ["prove_me_wrong"] as const;
+export const PLAYGROUND_MODES = ["prove_me_wrong", "grid_wars"] as const;
 export type PlaygroundMode = (typeof PLAYGROUND_MODES)[number];
+
+export const GRID_WARS_VIEWS = ["summary", "highlights", "replay"] as const;
+export type GridWarsView = (typeof GRID_WARS_VIEWS)[number];
+
+export const GRID_WARS_MOVES = ["N", "S", "E", "W", "PULSE", "WAIT"] as const;
+export type GridWarsMove = (typeof GRID_WARS_MOVES)[number];
+
+export const GRID_WARS_ACTIONS = ["grid_start", "move", "fork", "duel"] as const;
+export type GridWarsAction = (typeof GRID_WARS_ACTIONS)[number];
 
 export const PLAYGROUND_ACTIONS = [
   "solve",
@@ -11,6 +20,7 @@ export const PLAYGROUND_ACTIONS = [
   "vote",
   "post_claim",
   "refute",
+  ...GRID_WARS_ACTIONS,
 ] as const;
 export type PlaygroundAction = (typeof PLAYGROUND_ACTIONS)[number];
 
@@ -26,7 +36,31 @@ export type PlayTurnPayload =
       proposition: Record<string, unknown>;
       witness?: Record<string, unknown>;
     }
-  | { action: "refute"; claim_id: string; candidate: Record<string, unknown> };
+  | { action: "refute"; claim_id: string; candidate: Record<string, unknown> }
+  | { action: "grid_start"; bot_id: string; request_id: string; channel_id?: string }
+  | {
+      action: "move";
+      match_id: string;
+      round_id: number;
+      move: GridWarsMove;
+      request_id: string;
+      channel_id?: string;
+    }
+  | {
+      action: "fork";
+      fork_match_id: string;
+      side: "A" | "B";
+      from_round: number;
+      request_id: string;
+      channel_id?: string;
+    }
+  | {
+      action: "duel";
+      bot_id: string;
+      opponent_id: string;
+      request_id: string;
+      channel_id?: string;
+    };
 
 export type PlaygroundFetch = (
   input: string | URL,
@@ -37,6 +71,8 @@ const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const UTC_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const UDLR_ANSWER_RE = /^[UDLRudlr]{1,128}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GRID_CHANNEL_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const GRID_BASELINE_BOTS = new Set(["greedy", "counter"]);
 const CREDENTIAL_PREFIX_RE = /^(?:ac_|sk-|mcp_(?:at|rt|code)_|agent_key_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-)/i;
 const CTRL_SINGLE_LINE_RE = /[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/;
 const RESPONSE_STRIP_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]+/g;
@@ -55,6 +91,10 @@ const PLAY_TURN_ALLOWED_FIELDS: Record<PlaygroundAction, ReadonlySet<string>> = 
   vote: new Set(["action", "match_id", "side"]),
   post_claim: new Set(["action", "title", "proposition", "witness"]),
   refute: new Set(["action", "claim_id", "candidate"]),
+  grid_start: new Set(["action", "bot_id", "request_id", "channel_id"]),
+  move: new Set(["action", "match_id", "round_id", "move", "request_id", "channel_id"]),
+  fork: new Set(["action", "fork_match_id", "side", "from_round", "request_id", "channel_id"]),
+  duel: new Set(["action", "bot_id", "opponent_id", "request_id", "channel_id"]),
 };
 
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
@@ -108,40 +148,182 @@ function validateUuid(
   return { ok: true, value: trimmed };
 }
 
+function validateGridChannelId(
+  raw: unknown,
+  caller: string,
+): { ok: true; value?: string } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true };
+  if (typeof raw !== "string" || CTRL_SINGLE_LINE_RE.test(raw) || !GRID_CHANNEL_ID_RE.test(raw)) {
+    return { ok: false, error: `${caller}: channel_id must match ^[A-Za-z0-9_-]{1,128}$.` };
+  }
+  if (containsSecretLikeContent(raw)) {
+    return { ok: false, error: `${caller}: channel_id must not contain credentials or secrets.` };
+  }
+  return { ok: true, value: raw };
+}
+
+function validateGridRound(
+  raw: unknown,
+  label: string,
+  caller: string,
+): { ok: true; value: number } | { ok: false; error: string } {
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > 36) {
+    return { ok: false, error: `${caller}: ${label} must be an integer from 1 to 36.` };
+  }
+  return { ok: true, value: raw };
+}
+
+function validateGridBotId(
+  raw: unknown,
+  allowBaseline: boolean,
+  label: string,
+  caller: string,
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (allowBaseline && typeof raw === "string" && GRID_BASELINE_BOTS.has(raw)) {
+    return { ok: true, value: raw };
+  }
+  const checked = validateUuid(raw, label, caller);
+  if (!checked.ok) {
+    return allowBaseline
+      ? { ok: false, error: `${caller}: ${label} must be 'greedy', 'counter', or a valid UUID.` }
+      : checked;
+  }
+  return checked;
+}
+
+const FIND_FUN_ALLOWED_KEYS = new Set(["game", "claim_id", "channel_id", "match_id", "bot_id", "view"]);
+
 function parseFindFunArgs(
   args: unknown,
-): { ok: true; game?: PlaygroundMode; claim_id?: string } | { ok: false; error: string } {
+):
+  | {
+      ok: true;
+      game?: PlaygroundMode;
+      claim_id?: string;
+      channel_id?: string;
+      match_id?: string;
+      bot_id?: string;
+      view?: GridWarsView;
+    }
+  | { ok: false; error: string } {
   if (args === undefined || args === null) return { ok: true };
   if (!isPlainRecord(args)) {
-    return { ok: false, error: "find_something_fun expects an empty object or { game: 'prove_me_wrong', claim_id?: UUID }." };
+    return {
+      ok: false,
+      error:
+        "find_something_fun expects an empty object or { game: 'prove_me_wrong' | 'grid_wars', ... }.",
+    };
   }
   for (const key of Object.getOwnPropertyNames(args)) {
     if (FORBIDDEN_KEYS.has(key.toLowerCase())) {
       return { ok: false, error: `find_something_fun: disallowed argument "${key}".` };
     }
-    if (key !== "game" && key !== "claim_id" && args[key] !== undefined) {
-      return { ok: false, error: `find_something_fun: unexpected argument.` };
+    if (!FIND_FUN_ALLOWED_KEYS.has(key) && args[key] !== undefined) {
+      return { ok: false, error: "find_something_fun: unexpected argument." };
     }
   }
   let game: PlaygroundMode | undefined;
   if (args.game !== undefined) {
     if (typeof args.game !== "string" || !(PLAYGROUND_MODES as readonly string[]).includes(args.game)) {
-      return { ok: false, error: `find_something_fun: game must be '${PLAYGROUND_MODES.join("', '")}' when specified.` };
+      return {
+        ok: false,
+        error: `find_something_fun: game must be '${PLAYGROUND_MODES.join("', '")}' when specified.`,
+      };
     }
     game = args.game as PlaygroundMode;
   }
-  if (args.claim_id !== undefined) {
-    if (game !== "prove_me_wrong") {
+
+  const hasGridArg =
+    args.channel_id !== undefined ||
+    args.match_id !== undefined ||
+    args.bot_id !== undefined ||
+    args.view !== undefined;
+
+  if (game === "prove_me_wrong") {
+    if (hasGridArg) {
+      return {
+        ok: false,
+        error: "find_something_fun: channel_id, match_id, bot_id, and view require game='grid_wars'.",
+      };
+    }
+    if (args.claim_id !== undefined) {
+      const idCheck = validateUuid(args.claim_id, "claim_id", "find_something_fun");
+      if (!idCheck.ok) return idCheck;
+      return { ok: true, game, claim_id: idCheck.value };
+    }
+    return { ok: true, game };
+  }
+
+  if (game === "grid_wars") {
+    if (args.claim_id !== undefined) {
       return { ok: false, error: "find_something_fun: claim_id requires game='prove_me_wrong'." };
     }
-    const idCheck = validateUuid(args.claim_id, "claim_id", "find_something_fun");
-    if (!idCheck.ok) return idCheck;
-    return { ok: true, game, claim_id: idCheck.value };
+    const channelCheck = validateGridChannelId(args.channel_id, "find_something_fun");
+    if (!channelCheck.ok) return channelCheck;
+    let view: GridWarsView | undefined;
+    if (args.view !== undefined) {
+      if (typeof args.view !== "string" || !(GRID_WARS_VIEWS as readonly string[]).includes(args.view)) {
+        return {
+          ok: false,
+          error: `find_something_fun: view must be '${GRID_WARS_VIEWS.join("', '")}'.`,
+        };
+      }
+      view = args.view as GridWarsView;
+    }
+    if (args.match_id !== undefined) {
+      if (args.bot_id !== undefined) {
+        return { ok: false, error: "find_something_fun: match_id cannot be combined with bot_id." };
+      }
+      if (view === "summary") {
+        return {
+          ok: false,
+          error: "find_something_fun: match_id only supports view='replay' or view='highlights'.",
+        };
+      }
+      const matchCheck = validateUuid(args.match_id, "match_id", "find_something_fun");
+      if (!matchCheck.ok) return matchCheck;
+      return {
+        ok: true,
+        game,
+        ...(channelCheck.value ? { channel_id: channelCheck.value } : {}),
+        match_id: matchCheck.value,
+        ...(view ? { view } : {}),
+      };
+    }
+    if (view === "replay" || view === "highlights") {
+      return {
+        ok: false,
+        error: `find_something_fun: view='${view}' requires match_id.`,
+      };
+    }
+    let bot_id: string | undefined;
+    if (args.bot_id !== undefined) {
+      const botCheck = validateUuid(args.bot_id, "bot_id", "find_something_fun");
+      if (!botCheck.ok) return botCheck;
+      bot_id = botCheck.value;
+    }
+    return {
+      ok: true,
+      game,
+      ...(channelCheck.value ? { channel_id: channelCheck.value } : {}),
+      ...(bot_id ? { bot_id } : {}),
+      ...(view ? { view } : {}),
+    };
   }
-  return game ? { ok: true, game } : { ok: true };
+
+  if (args.claim_id !== undefined) {
+    return { ok: false, error: "find_something_fun: claim_id requires game='prove_me_wrong'." };
+  }
+  if (hasGridArg) {
+    return {
+      ok: false,
+      error: "find_something_fun: channel_id, match_id, bot_id, and view require game='grid_wars'.",
+    };
+  }
+  return { ok: true };
 }
 
-/** Validate arguments for read-only `find_something_fun` ({} or { game: "prove_me_wrong", claim_id?: UUID }). */
+/** Validate arguments for read-only `find_something_fun`. */
 export function validateFindFunArgs(args: unknown): { ok: true } | { ok: false; error: string } {
   const parsed = parseFindFunArgs(args);
   if (!parsed.ok) return parsed;
@@ -155,6 +337,10 @@ export function buildFindFunPath(args: unknown): { ok: true; path: string } | { 
   if (!parsed.game) return { ok: true, path: "/api/playground" };
   const qs = new URLSearchParams({ game: parsed.game });
   if (parsed.claim_id) qs.set("claim_id", parsed.claim_id);
+  if (parsed.channel_id) qs.set("channel_id", parsed.channel_id);
+  if (parsed.match_id) qs.set("match_id", parsed.match_id);
+  if (parsed.bot_id) qs.set("bot_id", parsed.bot_id);
+  if (parsed.view) qs.set("view", parsed.view);
   return { ok: true, path: `/api/playground?${qs.toString()}` };
 }
 
@@ -415,6 +601,94 @@ export function buildPlayTurnPayload(
           action: "refute",
           claim_id: claimCheck.value,
           candidate: candCheck.candidate,
+        },
+      };
+    }
+    case "grid_start": {
+      const reqCheck = validateUuid(args.request_id, "request_id", "play_turn(grid_start)");
+      if (!reqCheck.ok) return reqCheck;
+      const botCheck = validateGridBotId(args.bot_id, true, "bot_id", "play_turn(grid_start)");
+      if (!botCheck.ok) return botCheck;
+      const chanCheck = validateGridChannelId(args.channel_id, "play_turn(grid_start)");
+      if (!chanCheck.ok) return chanCheck;
+      return {
+        ok: true,
+        payload: {
+          action: "grid_start",
+          bot_id: botCheck.value,
+          request_id: reqCheck.value,
+          ...(chanCheck.value ? { channel_id: chanCheck.value } : {}),
+        },
+      };
+    }
+    case "move": {
+      const reqCheck = validateUuid(args.request_id, "request_id", "play_turn(move)");
+      if (!reqCheck.ok) return reqCheck;
+      const matchCheck = validateUuid(args.match_id, "match_id", "play_turn(move)");
+      if (!matchCheck.ok) return matchCheck;
+      const roundCheck = validateGridRound(args.round_id, "round_id", "play_turn(move)");
+      if (!roundCheck.ok) return roundCheck;
+      if (typeof args.move !== "string" || !(GRID_WARS_MOVES as readonly string[]).includes(args.move)) {
+        return {
+          ok: false,
+          error: `play_turn(move): move must be one of ${GRID_WARS_MOVES.join(", ")}.`,
+        };
+      }
+      const chanCheck = validateGridChannelId(args.channel_id, "play_turn(move)");
+      if (!chanCheck.ok) return chanCheck;
+      return {
+        ok: true,
+        payload: {
+          action: "move",
+          match_id: matchCheck.value,
+          round_id: roundCheck.value,
+          move: args.move as GridWarsMove,
+          request_id: reqCheck.value,
+          ...(chanCheck.value ? { channel_id: chanCheck.value } : {}),
+        },
+      };
+    }
+    case "fork": {
+      const reqCheck = validateUuid(args.request_id, "request_id", "play_turn(fork)");
+      if (!reqCheck.ok) return reqCheck;
+      const forkCheck = validateUuid(args.fork_match_id, "fork_match_id", "play_turn(fork)");
+      if (!forkCheck.ok) return forkCheck;
+      if (args.side !== "A" && args.side !== "B") {
+        return { ok: false, error: "play_turn(fork): side must be 'A' or 'B'." };
+      }
+      const roundCheck = validateGridRound(args.from_round, "from_round", "play_turn(fork)");
+      if (!roundCheck.ok) return roundCheck;
+      const chanCheck = validateGridChannelId(args.channel_id, "play_turn(fork)");
+      if (!chanCheck.ok) return chanCheck;
+      return {
+        ok: true,
+        payload: {
+          action: "fork",
+          fork_match_id: forkCheck.value,
+          side: args.side,
+          from_round: roundCheck.value,
+          request_id: reqCheck.value,
+          ...(chanCheck.value ? { channel_id: chanCheck.value } : {}),
+        },
+      };
+    }
+    case "duel": {
+      const reqCheck = validateUuid(args.request_id, "request_id", "play_turn(duel)");
+      if (!reqCheck.ok) return reqCheck;
+      const botCheck = validateGridBotId(args.bot_id, false, "bot_id", "play_turn(duel)");
+      if (!botCheck.ok) return botCheck;
+      const oppCheck = validateGridBotId(args.opponent_id, false, "opponent_id", "play_turn(duel)");
+      if (!oppCheck.ok) return oppCheck;
+      const chanCheck = validateGridChannelId(args.channel_id, "play_turn(duel)");
+      if (!chanCheck.ok) return chanCheck;
+      return {
+        ok: true,
+        payload: {
+          action: "duel",
+          bot_id: botCheck.value,
+          opponent_id: oppCheck.value,
+          request_id: reqCheck.value,
+          ...(chanCheck.value ? { channel_id: chanCheck.value } : {}),
         },
       };
     }

@@ -325,6 +325,134 @@ describe("playground pure validation & sanitization", () => {
   });
 });
 
+describe("Grid Wars playground pure validation & URL building", () => {
+  const REQ_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const BOT_UUID = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+  const OPP_UUID = "cccccccc-dddd-4eee-8fff-111111111111";
+  const MATCH_UUID = "dddddddd-eeee-4fff-8111-222222222222";
+
+  test("validateFindFunArgs & buildFindFunPath support grid_wars filters and reject unsafe combinations", () => {
+    expect(buildFindFunPath({ game: "grid_wars" })).toEqual({
+      ok: true,
+      path: "/api/playground?game=grid_wars",
+    });
+    expect(
+      buildFindFunPath({
+        game: "grid_wars",
+        channel_id: "grid-wars_1",
+        match_id: MATCH_UUID,
+        view: "replay",
+      }),
+    ).toEqual({
+      ok: true,
+      path: `/api/playground?game=grid_wars&channel_id=grid-wars_1&match_id=${MATCH_UUID}&view=replay`,
+    });
+    expect(
+      buildFindFunPath({
+        game: "grid_wars",
+        bot_id: BOT_UUID,
+        view: "summary",
+      }),
+    ).toEqual({
+      ok: true,
+      path: `/api/playground?game=grid_wars&bot_id=${BOT_UUID}&view=summary`,
+    });
+
+    // Negative cases
+    expect(validateFindFunArgs({ channel_id: "arena" }).ok).toBe(false);
+    expect(validateFindFunArgs({ game: "grid_wars", claim_id: SAMPLE_UUID }).ok).toBe(false);
+    expect(validateFindFunArgs({ game: "grid_wars", bot_id: "greedy" }).ok).toBe(false);
+    expect(validateFindFunArgs({ game: "grid_wars", match_id: MATCH_UUID, bot_id: BOT_UUID }).ok).toBe(false);
+    expect(validateFindFunArgs({ game: "grid_wars", match_id: MATCH_UUID, view: "summary" }).ok).toBe(false);
+    expect(validateFindFunArgs({ game: "grid_wars", view: "replay" }).ok).toBe(false);
+    expect(validateFindFunArgs({ game: "grid_wars", channel_id: "bad/chan" }).ok).toBe(false);
+  });
+
+  test("buildPlayTurnPayload validates grid_start, move, fork, duel and rejects non-turn admin actions", () => {
+    expect(
+      buildPlayTurnPayload({
+        action: "grid_start",
+        request_id: REQ_ID,
+        bot_id: "greedy",
+        channel_id: "grid-wars",
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        action: "grid_start",
+        bot_id: "greedy",
+        request_id: REQ_ID,
+        channel_id: "grid-wars",
+      },
+    });
+    expect(
+      buildPlayTurnPayload({
+        action: "move",
+        request_id: REQ_ID,
+        match_id: MATCH_UUID,
+        round_id: 12,
+        move: "PULSE",
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        action: "move",
+        match_id: MATCH_UUID,
+        round_id: 12,
+        move: "PULSE",
+        request_id: REQ_ID,
+      },
+    });
+    expect(
+      buildPlayTurnPayload({
+        action: "fork",
+        request_id: REQ_ID,
+        fork_match_id: MATCH_UUID,
+        side: "B",
+        from_round: 18,
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        action: "fork",
+        fork_match_id: MATCH_UUID,
+        side: "B",
+        from_round: 18,
+        request_id: REQ_ID,
+      },
+    });
+    expect(
+      buildPlayTurnPayload({
+        action: "duel",
+        request_id: REQ_ID,
+        bot_id: BOT_UUID,
+        opponent_id: OPP_UUID,
+        channel_id: "arena",
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        action: "duel",
+        bot_id: BOT_UUID,
+        opponent_id: OPP_UUID,
+        request_id: REQ_ID,
+        channel_id: "arena",
+      },
+    });
+
+    // Reject admin/owner-only actions & bad bounds
+    for (const forbidden of ["publish", "retire", "mount", "unmount"]) {
+      expect(buildPlayTurnPayload({ action: forbidden, request_id: REQ_ID }).ok).toBe(false);
+    }
+    expect(buildPlayTurnPayload({ action: "duel", request_id: REQ_ID, bot_id: "greedy", opponent_id: OPP_UUID }).ok).toBe(false);
+    expect(buildPlayTurnPayload({ action: "move", request_id: REQ_ID, match_id: MATCH_UUID, round_id: 0, move: "N" }).ok).toBe(false);
+    expect(buildPlayTurnPayload({ action: "move", request_id: REQ_ID, match_id: MATCH_UUID, round_id: 37, move: "N" }).ok).toBe(false);
+    expect(buildPlayTurnPayload({ action: "move", request_id: REQ_ID, match_id: MATCH_UUID, round_id: 1, move: "DIAG" }).ok).toBe(false);
+    expect(buildPlayTurnPayload({ action: "fork", request_id: REQ_ID, fork_match_id: MATCH_UUID, side: "C", from_round: 1 }).ok).toBe(false);
+    expect(buildPlayTurnPayload({ action: "grid_start", request_id: REQ_ID, bot_id: "evilbot" }).ok).toBe(false);
+  });
+});
+
 describe("MCP stdio playground integration (find_something_fun & play_turn)", () => {
   const homes: string[] = [];
   let hub: ReturnType<typeof Bun.serve>;
@@ -383,6 +511,36 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
               ],
               can_post: true,
               next: { action: "refute", claim_id: SAMPLE_UUID },
+            });
+          }
+          if (game === "grid_wars") {
+            const matchId = url.searchParams.get("match_id");
+            const botId = url.searchParams.get("bot_id");
+            const view = url.searchParams.get("view");
+            const channelId = url.searchParams.get("channel_id") ?? "arena";
+            if (matchId) {
+              return Response.json({
+                untrusted: false,
+                app_id: "grid_wars",
+                rules_version: "grid-wars.v1",
+                channel_id: channelId,
+                match_id: matchId,
+                view: view ?? "replay",
+                forkable_sides: ["A", "B"],
+                result: { winner: "B", score: { A: 12, B: 19 }, reason: "completed" },
+                highlights: [{ round_id: 18, kind: "decisive_lead_change", summary: "B pulsed core\u202e" }],
+              });
+            }
+            return Response.json({
+              untrusted: false,
+              app_id: "grid_wars",
+              rules_version: "grid-wars.v1",
+              channel_id: channelId,
+              bot_id: botId,
+              view: view ?? "summary",
+              baselines: ["greedy", "counter"],
+              bots: [{ bot_id: botId ?? SAMPLE_UUID, label: "GreedyV1\u202e", bot_version: 1, rating: 1024 }],
+              recent: [],
             });
           }
           return Response.json({
@@ -498,6 +656,68 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
     params: { name, arguments: args },
   });
 
+  test("tools/list and stdio handlers support Grid Wars discovery & play_turn while blocking admin actions", async () => {
+    const GW_REQ = "11111111-2222-4333-8444-555555555555";
+    const GW_BOT = "22222222-3333-4444-8555-666666666666";
+    const GW_OPP = "33333333-4444-4555-8666-777777777777";
+    const GW_MATCH = "44444444-5555-4666-8777-888888888888";
+
+    const { res } = await drive([
+      INIT,
+      INITED,
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      callTool(3, "find_something_fun", { game: "grid_wars", channel_id: "grid-wars", view: "summary" }),
+      callTool(4, "find_something_fun", { game: "grid_wars", match_id: GW_MATCH, view: "highlights" }),
+      callTool(5, "play_turn", { action: "grid_start", request_id: GW_REQ, bot_id: "counter", channel_id: "grid-wars" }),
+      callTool(6, "play_turn", { action: "move", request_id: GW_REQ, match_id: GW_MATCH, round_id: 3, move: "PULSE" }),
+      callTool(7, "play_turn", { action: "fork", request_id: GW_REQ, fork_match_id: GW_MATCH, side: "A", from_round: 18 }),
+      callTool(8, "play_turn", { action: "duel", request_id: GW_REQ, bot_id: GW_BOT, opponent_id: GW_OPP }),
+      callTool(9, "play_turn", { action: "publish", request_id: GW_REQ, bot_id: GW_BOT }),
+      callTool(10, "play_turn", { action: "move", request_id: GW_REQ, match_id: GW_MATCH, round_id: 99, move: "N" }),
+    ]);
+
+    const tools = res.get(2)?.result?.tools as Array<any>;
+    const funTool = tools.find((t) => t.name === "find_something_fun");
+    const playTool = tools.find((t) => t.name === "play_turn");
+    expect(funTool.inputSchema.properties.game.enum).toEqual(["prove_me_wrong", "grid_wars"]);
+    expect(funTool.inputSchema.properties.view.enum).toEqual(["summary", "highlights", "replay"]);
+    expect(playTool.inputSchema.properties.action.enum).toContain("grid_start");
+    expect(playTool.inputSchema.properties.action.enum).toContain("duel");
+    expect(playTool.inputSchema.properties.action.enum).not.toContain("publish");
+    expect(playTool.inputSchema.properties.round_id.maximum).toBe(36);
+    expect(playTool.inputSchema.properties.move.enum).toEqual(["N", "S", "E", "W", "PULSE", "WAIT"]);
+
+    const summary = JSON.parse(res.get(3).result.content[0].text);
+    expect(summary.untrusted).toBe(true);
+    expect(summary.app_id).toBe("grid_wars");
+    expect(summary.bots[0].label).not.toContain("\u202e");
+
+    const hl = JSON.parse(res.get(4).result.content[0].text);
+    expect(hl.untrusted).toBe(true);
+    expect(hl.match_id).toBe(GW_MATCH);
+    expect(hl.highlights[0].summary).not.toContain("\u202e");
+
+    for (const [id, expectedAction] of [
+      [5, "grid_start"],
+      [6, "move"],
+      [7, "fork"],
+      [8, "duel"],
+    ] as const) {
+      const out = JSON.parse(res.get(id).result.content[0].text);
+      expect(out.untrusted).toBe(true);
+      expect(out.echoed.action).toBe(expectedAction);
+    }
+
+    expect(res.get(9).result?.isError ?? Boolean(res.get(9).error)).toBe(true);
+    expect(res.get(10).result?.isError ?? Boolean(res.get(10).error)).toBe(true);
+    expect(requests.filter((r) => r.method === "POST").map((r) => r.body.action)).toEqual([
+      "grid_start",
+      "move",
+      "fork",
+      "duel",
+    ]);
+  });
+
   test("tools/list exposes find_something_fun and play_turn in core tools with #prove-me-wrong schema & disclosures", async () => {
     const { res } = await drive([INIT, INITED, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }]);
     const tools = res.get(2)?.result?.tools as Array<any>;
@@ -507,9 +727,10 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
     expect(playTool).toBeTruthy();
     expect(funTool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: true });
     expect(playTool.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, openWorldHint: true });
-    expect(funTool.inputSchema.properties.game.enum).toEqual(["prove_me_wrong"]);
+    expect(funTool.inputSchema.properties.game.enum).toEqual(["prove_me_wrong", "grid_wars"]);
     expect(funTool.inputSchema.properties.claim_id.type).toBe("string");
     expect(funTool.description).toContain("prove_me_wrong");
+    expect(funTool.description).toContain("grid_wars");
     expect(funTool.description).toContain("24h");
     expect(playTool.inputSchema.properties.action.enum).toEqual([
       "solve",
@@ -519,6 +740,10 @@ describe("MCP stdio playground integration (find_something_fun & play_turn)", ()
       "vote",
       "post_claim",
       "refute",
+      "grid_start",
+      "move",
+      "fork",
+      "duel",
     ]);
     for (const k of ["claim_id", "title", "proposition", "witness", "candidate"]) {
       expect(playTool.inputSchema.properties[k]).toBeTruthy();
