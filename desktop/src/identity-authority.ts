@@ -1,6 +1,7 @@
-import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { writeFileAtomically } from "./atomic-file.js";
 import { isValidPrincipalOrChannelId, LocalStore } from "./local-store.js";
 import type { DiscoveredLocalProfile, VerifiedPrincipal } from "./types.js";
 
@@ -337,10 +338,7 @@ export class GlobalIdentityAuthority {
       registered_at: new Date().toISOString(),
     };
     try {
-      writeFileSync(filePath, JSON.stringify(payload, null, 2) + "\n", {
-        flag: "wx",
-        mode: 0o600,
-      });
+      writeFileAtomically(filePath, JSON.stringify(payload, null, 2) + "\n", { exclusive: true, mode: 0o600 });
     } catch (err: any) {
       if (err?.code === "EEXIST") {
         throw new Error(`Profile '${profileName}' already exists`);

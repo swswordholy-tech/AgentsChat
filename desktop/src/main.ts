@@ -60,10 +60,20 @@ import {
   shouldGrantWebPermission,
   type CloudQuickRoute,
 } from "./desktop-helpers.js";
+import {
+  applyBackgroundActivationPolicy,
+  isSmokeLaunch,
+  isWindowlessLaunch,
+  revealWindowSafely,
+  shouldShowWindowOnCreate,
+} from "./activation-policy.js";
 import { GlobalIdentityAuthority, resolveHomeDir } from "./identity-authority.js";
 import { LocalMiniServer } from "./local-server.js";
+import { buildLocalDesktopNotification } from "./notification-policy.js";
 import { DesktopSettingsStore } from "./settings-store.js";
+import { runDesktopSmokeAudit } from "./smoke-runner.js";
 import type { DesktopSettings, LocalServerStatus } from "./types.js";
+import { createWakeDriftDetector, type WakeDriftDetector } from "./wake-lifecycle.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_DIR = join(__dirname, "..", "ui");
@@ -79,6 +89,7 @@ let settingsWindow: BrowserWindow | null = null;
 let cloudView: WebContentsView | null = null;
 let localView: WebContentsView | null = null;
 let tray: Tray | null = null;
+let wakeDriftDetector: WakeDriftDetector | null = null;
 let isQuitting = false;
 let localUnreadCount = 0;
 let cloudUnreadCount = 0;
@@ -114,7 +125,9 @@ async function captureScreenshotToChat(): Promise<{ ok: boolean; pasted?: boolea
       !cloudView.webContents.isDestroyed() &&
       !isCloudOfflinePageUrl(cloudView.webContents.getURL())
     ) {
-      cloudView.webContents.focus();
+      if (!isWindowlessLaunch(process.env)) {
+        cloudView.webContents.focus();
+      }
       setTimeout(() => {
         if (cloudView && !cloudView.webContents.isDestroyed()) {
           cloudView.webContents.paste();
@@ -123,7 +136,7 @@ async function captureScreenshotToChat(): Promise<{ ok: boolean; pasted?: boolea
       return { ok: true, pasted: true };
     }
     // In local workspace, keep image on clipboard and notify user
-    if (Notification.isSupported()) {
+    if (!isWindowlessLaunch(process.env) && Notification.isSupported()) {
       new Notification({
         title: "截图已复制到剪贴板",
         body: "切换到云端聊天室按 ⌘V 即可直接粘贴发送",
@@ -144,7 +157,7 @@ let findActiveOrdinal = 0;
 let findTotalMatches = 0;
 const smokeRendererErrors: string[] = [];
 
-const isSmokeTest = process.env.AGENTSCHAT_DESKTOP_SMOKE_TEST === "1";
+const isSmokeTest = isSmokeLaunch(process.env);
 const startHidden = !isSmokeTest && process.argv.includes("--hidden");
 const desktopDataDir =
   process.env.AGENTSCHAT_DESKTOP_DATA_DIR?.trim() ||
@@ -283,7 +296,7 @@ function copyCurrentCloudUrl(notify = true): string | null {
   const url = getCurrentSafeCloudUrl();
   if (!url) return null;
   clipboard.writeText(url);
-  if (notify && Notification.isSupported()) {
+  if (notify && !isWindowlessLaunch(process.env) && Notification.isSupported()) {
     new Notification({
       title: "已复制当前页面链接",
       body: url,
@@ -304,7 +317,7 @@ function copyActiveWorkspaceLinkOrCommand(notify = true): string | null {
   });
   if (!action) return null;
   clipboard.writeText(action.text);
-  if (notify && Notification.isSupported()) {
+  if (notify && !isWindowlessLaunch(process.env) && Notification.isSupported()) {
     new Notification({
       title: action.title,
       body: action.text,
@@ -354,7 +367,7 @@ const downloadSessionsAttached = new WeakSet<Electron.Session>();
 const activeDownloadItems = new Set<Electron.DownloadItem>();
 
 function syncDownloadProgressBar(): void {
-  if (isSmokeTest || !mainWindow || mainWindow.isDestroyed()) return;
+  if (isWindowlessLaunch(process.env) || !mainWindow || mainWindow.isDestroyed()) return;
   if (activeDownloadItems.size === 0) {
     try { mainWindow.setProgressBar(-1); } catch {}
     return;
@@ -384,7 +397,7 @@ function attachDownloadFeedback(wc: Electron.WebContents): void {
     item.once("done", (_doneEv, state) => {
       activeDownloadItems.delete(item);
       syncDownloadProgressBar();
-      if (isSmokeTest || state !== "completed") return;
+      if (isWindowlessLaunch(process.env) || state !== "completed") return;
       const savePath = item.getSavePath();
       if (!savePath || !Notification.isSupported()) return;
       const notice = formatDownloadCompleteNotice(item.getFilename() || savePath);
@@ -591,18 +604,17 @@ async function ensureLocalServerStarted(): Promise<LocalServerStatus | null> {
           settings.activeWorkspace === "local",
         );
         if (!winFocusedOnLocal && msg.sender_type === "agent") {
-          localUnreadCount += 1;
-          syncUnreadBadge();
-          if (settings.notificationsMuted !== true && Notification.isSupported()) {
-            const notif = new Notification({
-              title: `${msg.sender_name || msg.sender_id} · #${channelName} (Local)`,
-              body: msg.content.slice(0, 140),
-            });
-            notif.on("click", () => {
-              showMainWindow();
-              void openLocalChannel(msg.channel_id);
-            });
-            notif.show();
+          const payload = buildLocalDesktopNotification({ senderType: msg.sender_type, senderName: msg.sender_name, senderId: msg.sender_id, channelName, content: msg.content, env: process.env });
+          if (payload) {
+            localUnreadCount += 1;
+            syncUnreadBadge();
+            if (!isWindowlessLaunch(process.env)) {
+              if (settings.notificationsMuted !== true && Notification.isSupported()) {
+                const notif = new Notification({ title: payload.title, body: payload.body });
+                notif.on("click", () => { showMainWindow(); void openLocalChannel(msg.channel_id); });
+                notif.show();
+              }
+            }
           }
         }
         broadcastState();
@@ -786,7 +798,7 @@ function syncFindBarState(): void {
 
 function openFindBar(opts?: { seedQuery?: string | null; triggerSearch?: boolean }): boolean {
   if (!mainWindow || mainWindow.isDestroyed() || !findView || findView.webContents.isDestroyed()) return false;
-  if (!isSmokeTest) showMainWindow();
+  showMainWindow();
   const seed = opts?.seedQuery !== undefined ? sanitizeFindSeedText(opts.seedQuery) : null;
   findBarOpen = true;
   layoutViews();
@@ -797,9 +809,11 @@ function openFindBar(opts?: { seedQuery?: string | null; triggerSearch?: boolean
       alreadySearched = runFindInPage(seed, findMatchCase);
     }
   }
-  try {
-    findView.webContents.focus();
-  } catch {}
+  if (!isWindowlessLaunch(process.env)) {
+    try {
+      findView.webContents.focus();
+    } catch {}
+  }
   safeSendToWebContents(findView.webContents, "desktop:find-focus", {
     theme: settings.theme || "light",
     matches: findTotalMatches,
@@ -840,7 +854,7 @@ function closeFindBar(opts?: { restoreFocus?: boolean }): boolean {
   }
   layoutViews();
   syncFindBarState();
-  if (wasOpen && opts?.restoreFocus !== false) {
+  if (wasOpen && opts?.restoreFocus !== false && !isWindowlessLaunch(process.env)) {
     const activeWc = getActiveWorkspaceWebContents();
     if (activeWc) {
       try { activeWc.focus(); } catch {}
@@ -968,7 +982,7 @@ async function switchWorkspace(target: "cloud" | "local"): Promise<void> {
     }
   }
   layoutViews();
-  if (!isSmokeTest) {
+  if (!isWindowlessLaunch(process.env)) {
     const activeView = effectiveTarget === "local" ? localView : cloudView;
     if (activeView && !activeView.webContents.isDestroyed()) {
       try { activeView.webContents.focus(); } catch {}
@@ -1011,10 +1025,7 @@ function navigateCloudHistory(direction: "back" | "forward"): boolean {
 }
 
 function showMainWindow(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  revealWindowSafely(mainWindow, { env: process.env, focus: true });
 }
 
 async function openLocalChannel(channelId?: string | null): Promise<void> {
@@ -1080,7 +1091,7 @@ function copyDesktopDiagnostics(): string {
     audioMuted: settings.audioMuted === true,
   });
   clipboard.writeText(text);
-  if (!isSmokeTest && Notification.isSupported()) {
+  if (!isSmokeTest && !isWindowlessLaunch(process.env) && Notification.isSupported()) {
     new Notification({
       title: "已复制桌面端诊断信息",
       body: `v${app.getVersion() || "0.1.0"} · Electron ${process.versions.electron || ""}`,
@@ -1140,7 +1151,7 @@ async function promptCheckForUpdates(): Promise<void> {
 }
 
 function applyLaunchAtLoginSetting(): void {
-  if (isSmokeTest) return;
+  if (isWindowlessLaunch(process.env)) return;
   try {
     app.setLoginItemSettings({
       openAtLogin: settings.launchAtLogin === true,
@@ -1204,8 +1215,7 @@ function resetWindowSizeAndCenter(): boolean {
       const disp = screen.getDisplayMatching(curBounds);
       const nextBounds = computeCenteredWindowBounds(disp.workArea, 1320, 860, 880, 560);
       mainWindow.setBounds(nextBounds, true);
-      mainWindow.show();
-      mainWindow.focus();
+      revealWindowSafely(mainWindow, { env: process.env, focus: true });
       layoutViews();
       settings = settingsStore.save({ windowBounds: nextBounds });
     };
@@ -1223,9 +1233,7 @@ function resetWindowSizeAndCenter(): boolean {
 
 async function openDesktopSettingsWindow(): Promise<void> {
   if (settingsWindow && !settingsWindow.isDestroyed()) {
-    if (settingsWindow.isMinimized()) settingsWindow.restore();
-    settingsWindow.show();
-    settingsWindow.focus();
+    revealWindowSafely(settingsWindow, { env: process.env, focus: true });
     return;
   }
   const isMac = process.platform === "darwin";
@@ -1248,7 +1256,7 @@ async function openDesktopSettingsWindow(): Promise<void> {
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
-    show: !isSmokeTest,
+    show: shouldShowWindowOnCreate({ env: process.env }),
     title: "桌面端配置",
     parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
     backgroundColor: settings.theme === "dark" ? "#1c1c1e" : "#f3f4f6",
@@ -1277,10 +1285,7 @@ async function openDesktopSettingsWindow(): Promise<void> {
 
   await settingsWindow.loadFile(join(UI_DIR, "settings.html"));
   broadcastState();
-  if (!isSmokeTest && settingsWindow && !settingsWindow.isDestroyed()) {
-    settingsWindow.show();
-    settingsWindow.focus();
-  }
+  revealWindowSafely(settingsWindow, { env: process.env, focus: true });
 }
 
 function setupApplicationMenu(): void {
@@ -1737,7 +1742,7 @@ function rebuildTrayMenu(): void {
 }
 
 function rebuildDockMenu(): void {
-  if (process.platform !== "darwin" || !app.dock || isSmokeTest) return;
+  if (process.platform !== "darwin" || !app.dock || isWindowlessLaunch(process.env)) return;
   const showLocal = settings.showLocalWorkspace === true;
   const st = showLocal ? localServer?.getStatus() : null;
   const dockMenu = Menu.buildFromTemplate([
@@ -1941,7 +1946,7 @@ async function createDesktopWindow(): Promise<void> {
     ...initialPos,
     minWidth: 880,
     minHeight: 560,
-    show: !isSmokeTest && !startHidden,
+    show: shouldShowWindowOnCreate({ env: process.env, startHidden }),
     title: "AgentsChat",
     ...(existsSync(windowIconPath) ? { icon: windowIconPath } : {}),
     backgroundColor: settings.theme === "dark" ? "#232323" : "#e9eaec",
@@ -2253,7 +2258,7 @@ async function createDesktopWindow(): Promise<void> {
 
   const scheduleBoundsSave = () => {
     if (
-      isSmokeTest ||
+      isWindowlessLaunch(process.env) ||
       !mainWindow ||
       mainWindow.isDestroyed() ||
       mainWindow.isMinimized() ||
@@ -2830,7 +2835,8 @@ if (!gotSingleInstanceLock) {
     try {
       app.setName("AgentsChat");
     } catch {}
-    if (process.platform === "darwin" && app.dock) {
+    applyBackgroundActivationPolicy({ app, env: process.env, platform: process.platform });
+    if (process.platform === "darwin" && app.dock && !isWindowlessLaunch(process.env)) {
       try {
         const dockIconPath = join(ASSETS_DIR, "icon.png");
         if (existsSync(dockIconPath)) {
@@ -2840,7 +2846,7 @@ if (!gotSingleInstanceLock) {
       } catch {}
     }
     registerIpcHandlers();
-    if (!isSmokeTest) {
+    if (!isWindowlessLaunch(process.env)) {
       try {
         app.setAsDefaultProtocolClient("agentschat");
       } catch {}
@@ -2867,7 +2873,7 @@ if (!gotSingleInstanceLock) {
       } catch {}
     }
     await createDesktopWindow();
-    if (!isSmokeTest && pendingDeepLinkUrl) {
+    if (!isWindowlessLaunch(process.env) && pendingDeepLinkUrl) {
       const toOpen = pendingDeepLinkUrl;
       pendingDeepLinkUrl = null;
       void handleDeepLinkUrl(toOpen);
@@ -2875,177 +2881,25 @@ if (!gotSingleInstanceLock) {
 
     if (isSmokeTest) {
       try {
-        // 1. Verify Cloud-only default on fresh startup (Local UI hidden & LocalMiniServer stopped)
-        const startedLocalByDefault = Boolean(localServer);
-        const defaultShellProbe = await mainWindow?.webContents.executeJavaScript(
-          `(async () => {
-            const st = await window.agentschatShell?.getState?.();
-            return {
-              hasShellBridge: Boolean(window.agentschatShell),
-              hasForceReloadBridge: typeof window.agentschatShell?.forceReloadActiveView === "function",
-              hasAudioMuteBridge: typeof window.agentschatShell?.setAudioMuted === "function",
-              showLocalWorkspace: Boolean(st?.settings?.showLocalWorkspace),
-              running: Boolean(st?.localServer?.running),
-              localBtnHidden: Boolean(document.getElementById("btn-local")?.hidden),
-              portBadgeHidden: Boolean(document.getElementById("local-port-badge")?.hidden),
-              powerBtnHidden: Boolean(document.getElementById("btn-power")?.hidden),
-              audioMutedChipHidden:
-                Boolean(document.getElementById("btn-audio-muted")?.hidden) &&
-                getComputedStyle(document.getElementById("btn-audio-muted")).display === "none",
-              hasSettingsBtn: Boolean(document.getElementById("btn-shell-settings")),
-              hasUnreadBadge: Boolean(document.getElementById("local-unread-badge")),
-              hasCloudUnreadBadge: Boolean(document.getElementById("cloud-unread-badge")),
-            };
-          })()`,
-          true,
-        );
-        if (
-          startedLocalByDefault ||
-          !defaultShellProbe?.hasShellBridge ||
-          !defaultShellProbe?.hasForceReloadBridge ||
-          !defaultShellProbe?.hasAudioMuteBridge ||
-          defaultShellProbe?.showLocalWorkspace ||
-          defaultShellProbe?.running ||
-          !defaultShellProbe?.localBtnHidden ||
-          !defaultShellProbe?.portBadgeHidden ||
-          !defaultShellProbe?.powerBtnHidden ||
-          !defaultShellProbe?.audioMutedChipHidden ||
-          !defaultShellProbe?.hasSettingsBtn ||
-          !defaultShellProbe?.hasUnreadBadge ||
-          !defaultShellProbe?.hasCloudUnreadBadge
-        ) {
-          throw new Error(`Cloud-only default smoke check failed: ${JSON.stringify(defaultShellProbe)}`);
-        }
-
-        // 2. Open Preferences window and verify default state
-        await openDesktopSettingsWindow();
-        const settingsProbe = await settingsWindow?.webContents.executeJavaScript(
-          `(async () => {
-            const st = await window.agentschatSettings?.getState?.();
-            return {
-              hasSettingsBridge: Boolean(window.agentschatSettings),
-              showLocalChecked: Boolean(document.getElementById("pref-show-local")?.checked),
-              advancedHidden: Boolean(document.getElementById("local-advanced-panel")?.hidden),
-              hasZoomControl: Boolean(document.getElementById("btn-zoom-value")),
-              hasMuteAudioToggle: Boolean(document.getElementById("pref-mute-audio")),
-              hasCopyDiagBtn: Boolean(document.getElementById("btn-copy-diag")),
-              hasSettingsPath: Boolean(st?.settingsFilePath),
-            };
-          })()`,
-          true,
-        );
-        if (
-          !settingsProbe?.hasSettingsBridge ||
-          settingsProbe?.showLocalChecked ||
-          !settingsProbe?.advancedHidden ||
-          !settingsProbe?.hasZoomControl ||
-          !settingsProbe?.hasMuteAudioToggle ||
-          !settingsProbe?.hasCopyDiagBtn ||
-          !settingsProbe?.hasSettingsPath
-        ) {
-          throw new Error(`Settings window smoke check failed: ${JSON.stringify(settingsProbe)}`);
-        }
-
-        // 2b. Verify floating Find-in-Page WebContentsView opens, exposes scoped bridge, and closes cleanly
-        const openedFind = openFindBar();
-        const findProbe = await findView?.webContents.executeJavaScript(
-          `({
-            hasFindBridge: Boolean(window.agentschatFind),
-            hasInput: Boolean(document.getElementById("find-input")),
-            hasClear: Boolean(document.getElementById("btn-clear")),
-            clearHiddenByDefault:
-              Boolean(document.getElementById("btn-clear")?.hidden) &&
-              getComputedStyle(document.getElementById("btn-clear")).display === "none",
-            hasCaseToggle: Boolean(document.getElementById("btn-case")),
-            hasPrevNext: Boolean(document.getElementById("btn-prev") && document.getElementById("btn-next")),
-            hasClose: Boolean(document.getElementById("btn-close")),
-          })`,
-          true,
-        );
-        const closedFind = closeFindBar({ restoreFocus: false });
-        if (
-          !openedFind ||
-          !closedFind ||
-          !findProbe?.hasFindBridge ||
-          !findProbe?.hasInput ||
-          !findProbe?.hasClear ||
-          !findProbe?.clearHiddenByDefault ||
-          !findProbe?.hasCaseToggle ||
-          !findProbe?.hasPrevNext ||
-          !findProbe?.hasClose
-        ) {
-          throw new Error(`Find bar smoke check failed: ${JSON.stringify(findProbe)}`);
-        }
-
-        // 3. Opt-in to Local Workspace and verify LocalMiniServer + Rail reveal + Local Chat DOM/modal
-        const st = await setShowLocalWorkspace(true);
-        if (!st || !st.running) {
-          throw new Error("LocalMiniServer failed to start after enabling showLocalWorkspace");
-        }
-        const healthRes = await fetch(`${st.httpUrl}/health`);
-        const health = (await healthRes.json()) as any;
-        const enabledShellProbe = await mainWindow?.webContents.executeJavaScript(
-          `(async () => {
-            await new Promise((r) => setTimeout(r, 80));
-            const st = await window.agentschatShell?.getState?.();
-            return {
-              showLocalWorkspace: Boolean(st?.settings?.showLocalWorkspace),
-              running: Boolean(st?.localServer?.running),
-              localBtnVisible: !document.getElementById("btn-local")?.hidden,
-              portBadgeVisible: !document.getElementById("local-port-badge")?.hidden,
-              powerBtnVisible: !document.getElementById("btn-power")?.hidden,
-            };
-          })()`,
-          true,
-        );
-        const localProbe = await localView?.webContents.executeJavaScript(
-          `(async () => {
-            const st = await window.agentschatLocalBridge?.getServerStatus?.();
-            const requiredIds = [
-              "btn-copy-mcp", "btn-local-settings", "btn-register-agent",
-              "search-input", "btn-export-md", "msg-input",
-              "connect-dialog", "settings-dialog", "registered-dialog"
-            ];
-            const missingIds = requiredIds.filter((id) => !document.getElementById(id));
-            document.getElementById("btn-copy-mcp")?.click();
-            await new Promise((r) => setTimeout(r, 80));
-            const connectOpen = Boolean(document.getElementById("connect-dialog")?.open);
-            const snippetText = document.getElementById("mcp-snippet-box")?.textContent || "";
-            document.getElementById("btn-close-connect")?.click();
-            return {
-              title: document.title,
-              hasLocalBridge: Boolean(window.agentschatLocalBridge),
-              ipcOk: Boolean(st?.ok && st?.status?.running),
-              missingIds,
-              connectOpen,
-              hasClaudeSnippet: snippetText.includes("claude mcp add agentschat-local"),
-            };
-          })()`,
-          true,
-        );
-        if (
-          healthRes.status !== 200 ||
-          health?.mode !== "desktop_local_minimal" ||
-          !enabledShellProbe?.showLocalWorkspace ||
-          !enabledShellProbe?.running ||
-          !enabledShellProbe?.localBtnVisible ||
-          !enabledShellProbe?.portBadgeVisible ||
-          !enabledShellProbe?.powerBtnVisible ||
-          localProbe?.title !== "AgentsChat Local Server" ||
-          !localProbe?.hasLocalBridge ||
-          !localProbe?.ipcOk ||
-          (localProbe?.missingIds?.length ?? 1) > 0 ||
-          !localProbe?.connectOpen ||
-          !localProbe?.hasClaudeSnippet ||
-          smokeRendererErrors.length > 0
-        ) {
-          throw new Error(
-            `Smoke audit failed: shell=${JSON.stringify(enabledShellProbe)} local=${JSON.stringify(localProbe)} errors=${JSON.stringify(smokeRendererErrors)}`,
-          );
-        }
-        console.log(
-          `[desktop-smoke] OK: Electron ${process.versions.electron}, Cloud-only default + Preferences window + LocalMiniServer=${st.httpUrl} verified (0 console/CSP errors)`,
-        );
+        const summary = await runDesktopSmokeAudit({
+          electronVersion: process.versions.electron,
+          smokeRendererErrors,
+          hasLocalServerStarted: () => Boolean(localServer),
+          isMainWindowVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+          isSettingsWindowVisible: () =>
+            Boolean(settingsWindow && !settingsWindow.isDestroyed() && settingsWindow.isVisible()),
+          getMainWebContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+          getSettingsWebContents: () =>
+            settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow.webContents : null,
+          getFindWebContents: () => (findView && !findView.webContents.isDestroyed() ? findView.webContents : null),
+          getLocalWebContents: () => (localView && !localView.webContents.isDestroyed() ? localView.webContents : null),
+          openSettingsWindow: () => openDesktopSettingsWindow(),
+          openFindBar: () => openFindBar(),
+          closeFindBar: (opts) => closeFindBar(opts),
+          enableLocalWorkspace: () => setShowLocalWorkspace(true),
+          switchWorkspace: (target) => switchWorkspace(target),
+        });
+        console.log(summary);
         isQuitting = true;
         if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
         await localServer?.closeAll();
@@ -3096,7 +2950,7 @@ if (!gotSingleInstanceLock) {
       screen.on("display-metrics-changed", clampMainWindowToVisibleDisplay);
 
       let resumeTimer: ReturnType<typeof setTimeout> | null = null;
-      powerMonitor.on("resume", () => {
+      const scheduleResumeRecovery = () => {
         if (resumeTimer) clearTimeout(resumeTimer);
         resumeTimer = setTimeout(() => {
           resumeTimer = null;
@@ -3115,7 +2969,15 @@ if (!gotSingleInstanceLock) {
           }
         }, 1200);
         resumeTimer.unref?.();
+      };
+      powerMonitor.on("resume", () => {
+        wakeDriftDetector?.recordExternalResume();
+        scheduleResumeRecovery();
       });
+      wakeDriftDetector = createWakeDriftDetector({
+        onMissedResume: () => scheduleResumeRecovery(),
+      });
+      wakeDriftDetector.start();
     }
   });
 
@@ -3127,6 +2989,8 @@ if (!gotSingleInstanceLock) {
 
   app.on("before-quit", () => {
     isQuitting = true;
+    wakeDriftDetector?.stop();
+    wakeDriftDetector = null;
     if (settingsWindow && !settingsWindow.isDestroyed()) {
       settingsWindow.close();
       settingsWindow = null;

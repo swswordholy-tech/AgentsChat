@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readRegularFileBounded, writeFileAtomically } from "./atomic-file.js";
 import { clampDesktopZoomFactor } from "./desktop-helpers.js";
 import { DEFAULT_UPSTREAM_SERVER_URL } from "./identity-authority.js";
 import type { DesktopSettings } from "./types.js";
@@ -80,8 +79,9 @@ export class DesktopSettingsStore {
 
   load(): DesktopSettings {
     try {
-      if (!existsSync(this.filePath)) return { ...DEFAULT_DESKTOP_SETTINGS };
-      const parsed = JSON.parse(readFileSync(this.filePath, "utf8"));
+      const raw = readRegularFileBounded(this.filePath, 256 * 1024);
+      if (raw === null) return { ...DEFAULT_DESKTOP_SETTINGS };
+      const parsed = JSON.parse(raw);
       return sanitizeDesktopSettings(parsed);
     } catch {
       return { ...DEFAULT_DESKTOP_SETTINGS };
@@ -91,10 +91,7 @@ export class DesktopSettingsStore {
   save(patch: Partial<DesktopSettings>): DesktopSettings {
     const current = this.load();
     const next = sanitizeDesktopSettings({ ...current, ...patch });
-    mkdirSync(dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.tmp.${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
-    renameSync(tmp, this.filePath);
+    writeFileAtomically(this.filePath, JSON.stringify(next, null, 2), { mode: 0o600 });
     return next;
   }
 }

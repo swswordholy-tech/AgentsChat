@@ -16,6 +16,7 @@ const child = spawn(String(electronBinary), [desktopDir], {
   stdio: "inherit",
   env: {
     ...process.env,
+    AGENTSCHAT_BACKGROUND_LAUNCH: "1",
     AGENTSCHAT_DESKTOP_SMOKE_TEST: "1",
     AGENTSCHAT_DESKTOP_DATA_DIR: tempDataDir,
   },

@@ -6,7 +6,9 @@ import { extname, join, resolve, sep } from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import { GlobalIdentityAuthority } from "./identity-authority.js";
 import { isValidPrincipalOrChannelId, LocalStore } from "./local-store.js";
+import { classifyNetworkSource, evaluateNetworkSourceAdmission } from "./network-source-policy.js";
 import type { LocalMessage, LocalServerStatus, VerifiedPrincipal } from "./types.js";
+import { WsBackpressureFuse } from "./ws-backpressure.js";
 
 export interface LocalMiniServerOptions {
   port?: number;
@@ -14,6 +16,8 @@ export interface LocalMiniServerOptions {
   dbPath?: string;
   upstreamUrl?: string;
   allowLoopbackHttpUpstream?: boolean;
+  allowPublicSources?: boolean;
+  resolveRemoteAddress?: (req: IncomingMessage) => string | undefined;
   fetchImpl?: typeof fetch;
   staticUiDir?: string;
   onMessageReceived?: (msg: LocalMessage, channelName: string) => void;
@@ -116,16 +120,21 @@ export class LocalMiniServer {
   private readonly host: string;
   private requestedPort: number;
   private boundPort = 0;
+  private readonly allowPublicSources: boolean;
+  private readonly resolveRemoteAddress: (req: IncomingMessage) => string | undefined;
   private readonly staticUiDir: string | null;
   private readonly onMessageReceived?: (msg: LocalMessage, channelName: string) => void;
   private httpServer: Server | null = null;
   private wss: WebSocketServer | null = null;
   private socketsByPrincipal = new Map<string, Set<AuthedSocket>>();
   private sseSubscribers = new Map<string, Set<ServerResponse>>();
+  private readonly backpressure = new WsBackpressureFuse();
 
   constructor(opts: LocalMiniServerOptions = {}) {
     this.host = opts.host || "127.0.0.1";
     this.requestedPort = opts.port ?? 8787;
+    this.allowPublicSources = opts.allowPublicSources ?? process.env.AGENTSCHAT_LOCAL_ALLOW_PUBLIC === "1";
+    this.resolveRemoteAddress = opts.resolveRemoteAddress ?? ((req) => req.socket?.remoteAddress);
     this.store = new LocalStore(opts.dbPath || ":memory:");
     this.authority = new GlobalIdentityAuthority({
       store: this.store,
@@ -154,6 +163,12 @@ export class LocalMiniServer {
     wss.on("connection", (ws) => this.handleWsConnection(ws));
 
     server.on("upgrade", (req, socket, head) => {
+      const admission = this.evaluateSourceAdmission(req);
+      if (!admission.allowed) {
+        socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
       const url = new URL(req.url || "/", "http://127.0.0.1");
       if (url.pathname !== "/ws") {
         socket.destroy();
@@ -261,33 +276,40 @@ export class LocalMiniServer {
       const sockets = this.socketsByPrincipal.get(m.principal_id);
       if (!sockets) continue;
       for (const entry of sockets) {
-        if (entry.ws.readyState === WebSocket.OPEN) {
-          try {
-            entry.ws.send(json);
-            delivered++;
-          } catch {}
-        }
+        if (this.backpressure.sendOrFuse(entry.ws, json) === "sent") delivered++;
       }
     }
-
     const sseSet = this.sseSubscribers.get(channelId);
     if (sseSet && sseSet.size > 0) {
       const eventName = typeof frame.type === "string" ? frame.type : "message";
       const sseChunk = `event: ${eventName}\ndata: ${json}\n\n`;
       for (const res of sseSet) {
-        try {
-          res.write(sseChunk);
-        } catch {
-          sseSet.delete(res);
-        }
+        if (!this.backpressure.writeSseOrDrop(res, sseChunk)) sseSet.delete(res);
       }
     }
     return delivered;
   }
 
+  private evaluateSourceAdmission(req: IncomingMessage) {
+    return evaluateNetworkSourceAdmission({
+      bindHost: this.host,
+      remoteAddress: this.resolveRemoteAddress(req),
+      allowPublicSources: this.allowPublicSources,
+    });
+  }
+
   // ── HTTP Router ─────────────────────────────────────────────────────────
 
   private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const admission = this.evaluateSourceAdmission(req);
+    if (!admission.allowed) {
+      sendJson(res, 403, {
+        error: "Public network source refused on local server",
+        code: "PUBLIC_SOURCE_REFUSED",
+      });
+      return;
+    }
+
     const method = req.method || "GET";
     const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
     const pathname = url.pathname;
@@ -428,8 +450,7 @@ export class LocalMiniServer {
 
     // 5. Local Discovered MCP Profiles Helper (for Desktop UI 1-click group invite, loopback-only)
     if (pathname === "/api/local/discovered-profiles" && method === "GET") {
-      const remoteAddr = req.socket.remoteAddress || "";
-      if (remoteAddr !== "127.0.0.1" && remoteAddr !== "::1" && remoteAddr !== "::ffff:127.0.0.1") {
+      if (classifyNetworkSource(this.resolveRemoteAddress(req)) !== "loopback") {
         sendJson(res, 403, { error: "Loopback only" });
         return;
       }

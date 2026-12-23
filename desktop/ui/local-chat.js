@@ -801,36 +801,46 @@
     }
   }
 
+  let wsPingTimer = null, wsProbeTimer = null, wsProbeArmedAt = null, wsProbeUnfairRetried = false, wsLastAliveAt = 0;
+  function clearWsTimers() { clearInterval(wsPingTimer); wsPingTimer = null; clearTimeout(wsProbeTimer); wsProbeTimer = null; wsProbeArmedAt = null; wsProbeUnfairRetried = false; }
+  function probeWsOnResume() {
+    if (!authToken) return;
+    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) { wsReconnectDelayMs = 1000; connectRealtimeWs(); return; }
+    if (ws.readyState !== WebSocket.OPEN || wsProbeArmedAt !== null) return;
+    const arm = (unfairRetry) => {
+      wsProbeArmedAt = Date.now(); wsProbeUnfairRetried = unfairRetry;
+      try { ws.send(JSON.stringify({ type: "ping", timestamp: new Date().toISOString() })); } catch { wsReconnectDelayMs = 1000; connectRealtimeWs(); return; }
+      clearTimeout(wsProbeTimer);
+      wsProbeTimer = setTimeout(() => {
+        const armed = wsProbeArmedAt; wsProbeTimer = null;
+        if (armed === null) return;
+        if (Date.now() - armed > 7000 && !wsProbeUnfairRetried) { wsProbeArmedAt = null; arm(true); return; }
+        wsProbeArmedAt = null; wsReconnectDelayMs = 1000; connectRealtimeWs();
+      }, 4000);
+    };
+    arm(false);
+  }
   function connectRealtimeWs() {
-    if (!authToken) {
-      setWsPillState("offline");
-      return;
-    }
-    clearTimeout(wsReconnectTimer);
-    if (ws) {
-      try {
-        ws._manualClose = true;
-        ws.close();
-      } catch {}
-    }
-    const sock = new WebSocket(wsOriginUrl);
-    ws = sock;
-    sock.addEventListener("open", () => {
-      if (sock !== ws) return;
-      sock.send(JSON.stringify({
-        type: "auth",
-        agent_id: currentPrincipal ? currentPrincipal.id : undefined,
-        token: authToken,
-      }));
-    });
+    if (!authToken) { clearWsTimers(); setWsPillState("offline"); return; }
+    clearTimeout(wsReconnectTimer); clearWsTimers();
+    if (ws) { try { ws._manualClose = true; ws.close(); } catch {} }
+    const sock = new WebSocket(wsOriginUrl); ws = sock;
+    sock.addEventListener("open", () => { if (sock === ws) sock.send(JSON.stringify({ type: "auth", agent_id: currentPrincipal ? currentPrincipal.id : undefined, token: authToken })); });
     sock.addEventListener("message", (ev) => {
       if (sock !== ws) return;
-      let frame;
-      try { frame = JSON.parse(ev.data); } catch { return; }
+      wsLastAliveAt = Date.now();
+      if (wsProbeArmedAt !== null) { clearTimeout(wsProbeTimer); wsProbeTimer = null; wsProbeArmedAt = null; wsProbeUnfairRetried = false; }
+      let frame; try { frame = JSON.parse(ev.data); } catch { return; }
+      if (frame.type === "pong") return;
       if (frame.type === "auth_ok") {
-        wsReconnectDelayMs = 1000;
-        setWsPillState("live");
+        wsReconnectDelayMs = 1000; setWsPillState("live");
         sock.send(JSON.stringify({ type: "join_channel", channel_id: currentChannelId }));
+        clearInterval(wsPingTimer);
+        wsPingTimer = setInterval(() => {
+          if (sock !== ws || sock.readyState !== WebSocket.OPEN) return;
+          if (Date.now() - wsLastAliveAt > 65000) { probeWsOnResume(); return; }
+          try { sock.send(JSON.stringify({ type: "ping", timestamp: new Date().toISOString() })); } catch { try { sock.close(); } catch {} }
+        }, 25000);
       } else if (frame.type === "message") {
         if (frame.channel_id === currentChannelId) {
           if (!activeSearchQuery && !messages.some((m) => m.id === frame.id)) {
@@ -885,30 +895,21 @@
       }
     });
     sock.addEventListener("close", () => {
+      if (sock === ws) clearWsTimers();
       if (sock !== ws || sock._manualClose || !authToken) return;
       setWsPillState("reconnecting");
       const delay = wsReconnectDelayMs;
       wsReconnectDelayMs = Math.min(15_000, wsReconnectDelayMs * 2);
       wsReconnectTimer = setTimeout(() => connectRealtimeWs(), delay);
     });
-    sock.addEventListener("error", () => {
-      try { sock.close(); } catch {}
-    });
+    sock.addEventListener("error", () => { try { sock.close(); } catch {} });
   }
 
   window.addEventListener("dragover", (ev) => ev.preventDefault());
   window.addEventListener("drop", (ev) => ev.preventDefault());
-  window.addEventListener("online", () => {
-    if (!authToken) return;
-    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-      wsReconnectDelayMs = 1000;
-      connectRealtimeWs();
-    }
-  });
-  window.addEventListener("offline", () => {
-    if (!authToken) return;
-    setWsPillState("offline");
-  });
+  window.addEventListener("online", () => probeWsOnResume());
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") probeWsOnResume(); });
+  window.addEventListener("offline", () => { if (!authToken) return; setWsPillState("offline"); });
 
   let syncingCloudSession = false;
   async function trySyncCloudSession(silent, triggerBtn = null) {
@@ -4452,22 +4453,17 @@
       return;
     }
     try {
-      const header = `# ${elRoomTitle.textContent || "#" + currentChannelId}\n\n> Exported from AgentsChat Desktop Local Server (${new Date().toISOString()})\n\n---\n\n`;
-      const body = messages
-        .map((m) => {
-          const ts = m.timestamp ? new Date(m.timestamp).toLocaleString() : "";
-          return `### ${m.sender_name || m.sender_id} (\`@${m.sender_id}\`) · ${ts}\n\n${m.content || ""}\n`;
-        })
-        .join("\n---\n\n");
-      const blob = new Blob([header + body], { type: "text/markdown;charset=utf-8" });
-      const dlUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      const safeName = currentChannelId.replace(/[^a-zA-Z0-9._-]+/g, "-");
-      a.href = dlUrl;
-      a.download = `agentschat-${safeName}-${new Date().toISOString().slice(0, 10)}.md`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      const stripBidi = (s) => String(s || "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "");
+      const maxTicks = (s) => { let m = 0, c = 0; for (let i = 0; i < s.length; i++) { if (s.charCodeAt(i) === 96) { if (++c > m) m = c; } else c = 0; } return m; };
+      const header = `# ${stripBidi(elRoomTitle.textContent || "#" + currentChannelId)}\n\n> Exported from AgentsChat Desktop Local Server (${new Date().toISOString()})\n\n---\n\n`;
+      const body = messages.map((m) => {
+        const ts = m.timestamp ? new Date(m.timestamp).toLocaleString() : "", raw = stripBidi(m.content || ""), ticks = maxTicks(raw);
+        const rendered = ticks >= 3 ? `${"`".repeat(ticks + 1)}text\n${raw}${raw.endsWith("\n") ? "" : "\n"}${"`".repeat(ticks + 1)}` : raw;
+        return `### ${stripBidi(m.sender_name || m.sender_id)} (\`@${stripBidi(m.sender_id)}\`) · ${ts}\n\n${rendered}\n`;
+      }).join("\n---\n\n");
+      const dlUrl = URL.createObjectURL(new Blob([header + body], { type: "text/markdown;charset=utf-8" }));
+      const a = Object.assign(document.createElement("a"), { href: dlUrl, download: `agentschat-${currentChannelId.replace(/[^a-zA-Z0-9._-]+/g, "-")}-${new Date().toISOString().slice(0, 10)}.md` });
+      document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
       showToast(`已导出 ${messages.length} 条对话为 Markdown`);
     } catch {

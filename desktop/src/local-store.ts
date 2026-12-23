@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { openSqlite, type SqliteDb } from "./sqlite-adapter.js";
+import { openSqlite, runImmediateWriteTransaction, type SqliteDb } from "./sqlite-adapter.js";
 import type {
   LocalChannel,
   LocalChannelMember,
@@ -55,6 +55,8 @@ export class LocalStore {
   private initSchema(): void {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
       PRAGMA foreign_keys = ON;
 
       CREATE TABLE IF NOT EXISTS principals (
@@ -292,47 +294,40 @@ export class LocalStore {
         throw new Error("Direct channel requires exactly 2 distinct participant IDs");
       }
       const dmId = deterministicDirectChannelId(uniqueMembers[0], uniqueMembers[1]);
-      const existing = this.getChannel(dmId);
-      if (existing) {
+      return runImmediateWriteTransaction(this.db, () => {
+        const existing = this.getChannel(dmId);
+        if (existing) {
+          for (const m of uniqueMembers) this.addMember(dmId, m, "member");
+          return existing;
+        }
+        const now = new Date().toISOString();
+        this.db.prepare(
+          `INSERT INTO channels (id, name, type, topic, visibility, created_by, created_at, updated_at) VALUES (?, ?, 'direct', '', 'private', ?, ?, ?)`,
+        ).run(dmId, `${uniqueMembers[0]} ↔ ${uniqueMembers[1]}`, params.creatorId, now, now);
         for (const m of uniqueMembers) this.addMember(dmId, m, "member");
-        return existing;
-      }
-      const now = new Date().toISOString();
-      this.db
-        .prepare(
-          `INSERT INTO channels (id, name, type, topic, visibility, created_by, created_at, updated_at)
-           VALUES (?, ?, 'direct', '', 'private', ?, ?, ?)`,
-        )
-        .run(dmId, `${uniqueMembers[0]} ↔ ${uniqueMembers[1]}`, params.creatorId, now, now);
-      for (const m of uniqueMembers) {
-        this.addMember(dmId, m, "member");
-      }
-      return this.getChannel(dmId)!;
+        return this.getChannel(dmId)!;
+      }, "create_dm");
     }
 
     const rawId = params.id?.trim() || `room-${randomUUID().slice(0, 8)}`;
     if (!isValidPrincipalOrChannelId(rawId) || rawId.startsWith("dm-")) {
       throw new Error(`Invalid group channel ID: ${rawId}`);
     }
-    if (this.getChannel(rawId)) {
-      throw new Error(`Channel '${rawId}' already exists`);
-    }
     const cleanName = String(params.name || rawId).replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 100) || rawId;
     const cleanTopic = String(params.topic || "").replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 500);
     const visibility = params.visibility === "private" ? "private" : "public";
     const now = new Date().toISOString();
 
-    this.db
-      .prepare(
-        `INSERT INTO channels (id, name, type, topic, visibility, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(rawId, cleanName, type, cleanTopic, visibility, params.creatorId, now, now);
-
-    for (const memberId of uniqueMembers) {
-      this.addMember(rawId, memberId, memberId === params.creatorId ? "admin" : "member");
-    }
-    return this.getChannel(rawId)!;
+    return runImmediateWriteTransaction(this.db, () => {
+      if (this.getChannel(rawId)) throw new Error(`Channel '${rawId}' already exists`);
+      this.db.prepare(
+        `INSERT INTO channels (id, name, type, topic, visibility, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(rawId, cleanName, type, cleanTopic, visibility, params.creatorId, now, now);
+      for (const memberId of uniqueMembers) {
+        this.addMember(rawId, memberId, memberId === params.creatorId ? "admin" : "member");
+      }
+      return this.getChannel(rawId)!;
+    }, "create_channel");
   }
 
   addMember(channelId: string, principalId: string, role: LocalMemberRole = "member"): boolean {
@@ -478,27 +473,12 @@ export class LocalStore {
       params.contentType === "code" || params.contentType === "proposal" ? params.contentType : "text";
     const mentionedIds = this.resolveMentionedMemberIds(params.channelId, content, params.senderId);
 
-    this.db
-      .prepare(
-        `INSERT INTO messages (id, channel_id, sender_id, sender_name, sender_type, content, content_type, in_reply_to, mentioned_ids_json, timestamp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        params.channelId,
-        params.senderId,
-        params.senderName || params.senderId,
-        params.senderType,
-        content,
-        contentType,
-        params.inReplyTo || null,
-        JSON.stringify(mentionedIds),
-        timestamp,
-      );
-
-    this.db
-      .prepare("UPDATE channels SET updated_at = ? WHERE id = ?")
-      .run(timestamp, params.channelId);
+    runImmediateWriteTransaction(this.db, () => {
+      this.db.prepare(
+        `INSERT INTO messages (id, channel_id, sender_id, sender_name, sender_type, content, content_type, in_reply_to, mentioned_ids_json, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(id, params.channelId, params.senderId, params.senderName || params.senderId, params.senderType, content, contentType, params.inReplyTo || null, JSON.stringify(mentionedIds), timestamp);
+      this.db.prepare("UPDATE channels SET updated_at = ? WHERE id = ?").run(timestamp, params.channelId);
+    }, "append_message");
 
     return {
       id,

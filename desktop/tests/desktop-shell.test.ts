@@ -2001,8 +2001,9 @@ describe("AgentsChat Desktop M2 — Settings, Profile Discovery & Static Local U
     expect(mainTs).toContain("try { localView?.webContents.setAudioMuted(settings.audioMuted === true); } catch {}");
     expect(mainTs).toContain('ipcMain.handle("desktop:set-audio-muted"');
     expect(mainTs).toContain('ipcMain.handle("desktop:force-reload-active"');
-    expect(mainTs).toContain("clearHiddenByDefault:");
-    expect(mainTs).toContain("audioMutedChipHidden:");
+    const smokeRunnerTs = readFileSync(join(import.meta.dir, "..", "src", "smoke-runner.ts"), "utf8");
+    expect(smokeRunnerTs).toContain("clearHiddenByDefault:");
+    expect(smokeRunnerTs).toContain("audioMutedChipHidden:");
 
     // 3. Preload bridge exposes setAudioMuted & forceReloadActiveView
     const preloadJs = readFileSync(join(import.meta.dir, "..", "ui", "preload.cjs"), "utf8");
