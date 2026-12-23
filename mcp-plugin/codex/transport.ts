@@ -165,7 +165,11 @@ export class AgentsChatTransport {
       }
     };
     this.heartbeat = new HeartbeatMonitor({ getReadyState: () => socket.readyState,
-      sendPing: () => send({ type: "ping" }), reconnect: () => socket.terminate() }, 15_000, 45_000, 30_000);
+      sendPing: () => send({ type: "ping" }), reconnect: () => socket.terminate() }, 15_000, 45_000, 30_000, {
+      appNapGraceMs: 10_000,
+      stalledTickMs: 22_500,
+      onWakeProbe: (reason) => this.log(`AgentsChat heartbeat wake probe (${reason}); waiting 10s for pong`),
+    });
     this.heartbeat.start();
     socket.on("open", () => send({ type: "auth", agent_id: this.config.agentId, token: this.config.token, capabilities: ["chat", "codex"] }));
     socket.on("message", raw => {

@@ -14,12 +14,21 @@
  *    crashed/closed processes automatically release their lock (never deadlocks).
  */
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync, unlinkSync, type Stats } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync, type Stats } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, parse, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { safeWriteProfile } from "./profile-store.ts";
 import { extractGeminiDesktopSessionFromWorkspaceDir, isGeminiDesktopHostProcess } from "./gemini-desktop.ts";
+import {
+  captureProcessIdentitySnapshot,
+  generateLockNonce,
+  inspectLockHolderLiveness,
+  readLockSnapshot,
+  unlinkIfSameLockSnapshot,
+  writeLockFileAtomically,
+  type ProcessInspectionDeps,
+} from "./lock-ownership.ts";
 
 export { extractGeminiDesktopSessionFromWorkspaceDir, isGeminiDesktopHostProcess };
 export const DEFAULT_SESSION_BINDS_FILENAME = "session-binds.json";
@@ -40,6 +49,11 @@ export interface AgentLockRecord {
   sessionId?: string | null;
   runtime?: HarnessRuntime | string;
   updatedAt: string;
+  lockNonce?: string;
+  startedAtMs?: number | null;
+  linuxStartTicks?: string | null;
+  bootId?: string | null;
+  processHint?: string | null;
 }
 
 export interface AgentLockCheck {
@@ -267,50 +281,15 @@ export function lockFilePath(lockDir: string, agentId: string): string {
 export function readAgentLock(lockDir: string, agentId: string): AgentLockRecord | null {
   if (!agentId || !isSafeDirOrMissing(lockDir)) return null;
   const file = lockFilePath(lockDir, agentId);
-  const raw = readBoundedRegularJson(file, LOCK_FILE_MAX_BYTES) as Record<string, unknown> | null;
-  if (
-    !raw ||
-    typeof raw !== "object" ||
-    Array.isArray(raw) ||
-    Object.prototype.hasOwnProperty.call(raw, "__proto__") ||
-    typeof raw.pid !== "number" ||
-    typeof raw.agentId !== "string"
-  ) {
-    return null;
-  }
-  return raw as unknown as AgentLockRecord;
+  const snapshot = readLockSnapshot<AgentLockRecord>(file, LOCK_FILE_MAX_BYTES);
+  return snapshot.kind === "ok" ? snapshot.record : null;
 }
 
-/**
- * Check if `agentId` is currently locked by ANOTHER live process.
- * Returns `{ locked: false }` if unlocked, if the lock holder PID exited,
- * if held by `currentPid`, if held by `lockOwnerPid` (parent bridge/wake turn),
- * or if held by the same `currentSessionId`.
- */
-export function checkAgentLock(opts: {
-  lockDir: string;
-  agentId: string;
-  currentPid?: number;
-  currentSessionId?: string | null;
-  lockOwnerPid?: number | null;
-}): AgentLockCheck {
-  const { lockDir, agentId } = opts;
-  const currentPid = opts.currentPid ?? process.pid;
-  if (!agentId || !isSafeDirOrMissing(lockDir)) return { locked: false };
-  const file = lockFilePath(lockDir, agentId);
-  const record = readAgentLock(lockDir, agentId);
-  if (!record) {
-    try {
-      const st = lstatSync(file);
-      const ageMs = Date.now() - st.mtimeMs;
-      if (!st.isSymbolicLink() && st.isFile() && (ageMs > 1_000 || ageMs < -1_000)) unlinkSync(file);
-    } catch {}
-    return { locked: false };
-  }
-  if (!isPidAlive(record.pid)) {
-    try { unlinkSync(file); } catch {}
-    return { locked: false, stale: true };
-  }
+function evaluateActiveLockHolder(
+  record: AgentLockRecord,
+  currentPid: number,
+  opts: { currentSessionId?: string | null; lockOwnerPid?: number | null },
+): AgentLockCheck {
   if (record.pid === currentPid) {
     if (opts.currentSessionId && record.sessionId && opts.currentSessionId !== record.sessionId) {
       return { locked: true, holder: record };
@@ -322,6 +301,77 @@ export function checkAgentLock(opts: {
     return { locked: false, holder: record };
   }
   return { locked: true, holder: record };
+}
+
+/**
+ * Check if `agentId` is currently locked by ANOTHER live process.
+ * Returns `{ locked: false }` if unlocked, if the lock holder PID exited
+ * (or was recycled by the OS to a different process incarnation),
+ * if held by `currentPid`, if held by `lockOwnerPid` (parent bridge/wake turn),
+ * or if held by the same `currentSessionId`.
+ */
+export function checkAgentLock(opts: {
+  lockDir: string;
+  agentId: string;
+  currentPid?: number;
+  currentSessionId?: string | null;
+  lockOwnerPid?: number | null;
+  deps?: {
+    inspection?: ProcessInspectionDeps;
+    beforeStaleUnlink?: () => void;
+  };
+}): AgentLockCheck {
+  const { lockDir, agentId } = opts;
+  const currentPid = opts.currentPid ?? process.pid;
+  if (!agentId || !isSafeDirOrMissing(lockDir)) return { locked: false };
+  const file = lockFilePath(lockDir, agentId);
+  const snapshot = readLockSnapshot<AgentLockRecord>(file, LOCK_FILE_MAX_BYTES);
+  if (snapshot.kind === "missing" || snapshot.kind === "symlink") {
+    return { locked: false };
+  }
+  if (snapshot.kind === "corrupt") {
+    const ageMs = Date.now() - snapshot.stat.mtimeMs;
+    if (ageMs > 1_000 || ageMs < -1_000) {
+      opts.deps?.beforeStaleUnlink?.();
+      const unlinked = unlinkIfSameLockSnapshot(file, snapshot, LOCK_FILE_MAX_BYTES);
+      if (!unlinked) {
+        const latest = readLockSnapshot<AgentLockRecord>(file, LOCK_FILE_MAX_BYTES);
+        if (latest.kind === "ok") {
+          const latestLiveness = inspectLockHolderLiveness(latest.record, opts.deps?.inspection);
+          if (latestLiveness === "exited") {
+            return { locked: false, stale: true };
+          }
+          return evaluateActiveLockHolder(latest.record, currentPid, opts);
+        }
+      }
+    }
+    return { locked: false };
+  }
+
+  const record = snapshot.record;
+  const liveness = inspectLockHolderLiveness(record, opts.deps?.inspection);
+  if (liveness === "exited") {
+    opts.deps?.beforeStaleUnlink?.();
+    const unlinked = unlinkIfSameLockSnapshot(file, snapshot, LOCK_FILE_MAX_BYTES);
+    if (unlinked) {
+      return { locked: false, stale: true };
+    }
+    // Another actor modified or replaced the lock file between read and unlink: re-read once.
+    const latest = readLockSnapshot<AgentLockRecord>(file, LOCK_FILE_MAX_BYTES);
+    if (latest.kind === "missing") {
+      return { locked: false, stale: true };
+    }
+    if (latest.kind !== "ok") {
+      return { locked: false };
+    }
+    const latestLiveness = inspectLockHolderLiveness(latest.record, opts.deps?.inspection);
+    if (latestLiveness === "exited") {
+      return { locked: false, stale: true };
+    }
+    return evaluateActiveLockHolder(latest.record, currentPid, opts);
+  }
+
+  return evaluateActiveLockHolder(record, currentPid, opts);
 }
 
 /** Write/update the lock for `agentId` owned by `currentPid`. */
@@ -336,55 +386,75 @@ export function acquireAgentLock(opts: {
   if (!opts.agentId) return null;
   const file = lockFilePath(opts.lockDir, opts.agentId);
   if (!isSafeDirOrMissing(opts.lockDir) || !isSafeTargetFileOrMissing(file)) return null;
+  const targetPid = opts.currentPid ?? process.pid;
+  const lockNonce = generateLockNonce();
+  const identity =
+    Number.isSafeInteger(targetPid) && targetPid > 0 && isPidAlive(targetPid)
+      ? captureProcessIdentitySnapshot(targetPid)
+      : null;
+
   const record: AgentLockRecord = {
-    pid: opts.currentPid ?? process.pid,
+    pid: targetPid,
     agentId: opts.agentId,
     profileName: opts.profileName ?? null,
     sessionId: opts.sessionId ?? null,
     runtime: opts.runtime ?? "mcp",
     updatedAt: new Date().toISOString(),
+    lockNonce,
+    startedAtMs: identity?.startedAtMs ?? null,
+    ...(identity?.linuxStartTicks ? { linuxStartTicks: identity.linuxStartTicks } : {}),
+    ...(identity?.bootId ? { bootId: identity.bootId } : {}),
+    ...(identity?.processHint ? { processHint: identity.processHint } : {}),
   };
   try {
     mkdirSync(opts.lockDir, { recursive: true, mode: 0o700 });
-    safeWriteProfile(file, record);
+    writeLockFileAtomically({
+      lockDir: opts.lockDir,
+      file,
+      lockNonce,
+      data: record,
+      isSafeDir: isSafeDirOrMissing,
+      isSafeTarget: isSafeTargetFileOrMissing,
+    });
     return record;
   } catch {
     return null;
   }
 }
 
-/** Release `<agentId>.lock` only if owned by `currentPid` (or `currentSessionId`). */
+/** Release `<agentId>.lock` only if owned by `currentPid` (or `currentSessionId`, or proven dead). */
 export function releaseAgentLock(opts: {
   lockDir: string;
   agentId: string;
   currentPid?: number;
   currentSessionId?: string | null;
+  expectedLockNonce?: string;
+  deps?: { inspection?: ProcessInspectionDeps };
 }): boolean {
   if (!opts.agentId || !isSafeDirOrMissing(opts.lockDir)) return false;
   const currentPid = opts.currentPid ?? process.pid;
   const file = lockFilePath(opts.lockDir, opts.agentId);
-  const existing = readAgentLock(opts.lockDir, opts.agentId);
-  if (!existing) {
-    try {
-      const st = lstatSync(file);
-      const ageMs = Date.now() - st.mtimeMs;
-      if (!st.isSymbolicLink() && st.isFile() && (ageMs > 1_000 || ageMs < -1_000)) {
-        unlinkSync(file);
-        return true;
-      }
-    } catch {}
+  const snapshot = readLockSnapshot<AgentLockRecord>(file, LOCK_FILE_MAX_BYTES);
+  if (snapshot.kind === "missing" || snapshot.kind === "symlink") {
+    return false;
+  }
+  if (snapshot.kind === "corrupt") {
+    const ageMs = Date.now() - snapshot.stat.mtimeMs;
+    if (ageMs > 1_000 || ageMs < -1_000) {
+      return unlinkIfSameLockSnapshot(file, snapshot, LOCK_FILE_MAX_BYTES);
+    }
+    return false;
+  }
+
+  const existing = snapshot.record;
+  if (opts.expectedLockNonce && existing.lockNonce && existing.lockNonce !== opts.expectedLockNonce) {
     return false;
   }
   const samePid = existing.pid === currentPid;
   const sameSession = Boolean(opts.currentSessionId && existing.sessionId && opts.currentSessionId === existing.sessionId);
-  const dead = !isPidAlive(existing.pid);
+  const dead = inspectLockHolderLiveness(existing, opts.deps?.inspection) === "exited";
   if (!samePid && !sameSession && !dead) return false;
-  try {
-    unlinkSync(file);
-    return true;
-  } catch {
-    return false;
-  }
+  return unlinkIfSameLockSnapshot(file, snapshot, LOCK_FILE_MAX_BYTES);
 }
 
 function isUnsafeBindKey(key: string): boolean {

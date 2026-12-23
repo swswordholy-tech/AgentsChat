@@ -84,6 +84,12 @@ export class MessageDedup {
     return false;
   }
 
+  /** Roll back a reserved key when delivery could not be transmitted (e.g. mid-fetch disconnect). */
+  unrecord(key: string): boolean {
+    if (typeof key !== "string" || key.length === 0) return false;
+    return this.seen.delete(key);
+  }
+
   get size(): number {
     return this.seen.size;
   }

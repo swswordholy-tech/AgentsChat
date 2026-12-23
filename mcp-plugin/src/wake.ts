@@ -28,6 +28,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, resolve, win32 as pathWin32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactSecrets } from "./redact.ts";
+import type { ConsecutiveFailureCircuitBreaker } from "./circuit-breaker.ts";
 
 /** Signature header the receiver reads to verify a wake POST. */
 export const WAKE_SIG_HEADER = "x-agentschat-signature";
@@ -426,6 +427,8 @@ export interface WakeConfig {
   logger?: (msg: string) => void;
   /** Harness session the wake belongs to (see buildWakePayload). */
   targetSessionId?: string;
+  /** Optional consecutive-failure circuit breaker (Orca DISPATCH_CIRCUIT_BREAK_FAILURES=3). */
+  circuitBreaker?: ConsecutiveFailureCircuitBreaker;
 }
 
 /**
@@ -455,8 +458,17 @@ export async function fireWake(msg: WakeMessage, cfg: WakeConfig): Promise<void>
     headers[WAKE_SIG_HEADER] = signWakeBody(body, cfg.secret);
   }
 
+  const breaker = cfg.circuitBreaker;
+  const ticket = breaker?.tryAcquire();
+  if (ticket && !ticket.allowed) {
+    log(
+      `[agentchat] wake POST skipped (circuit ${ticket.state}, retry in ${Math.ceil(ticket.retryAfterMs / 1000)}s): ${safeLogUrl}`,
+    );
+    return;
+  }
+
   const timeoutMs = clampWakeTimerMs(cfg.timeoutMs, 5000);
-  const doPost = async (): Promise<void> => {
+  const doPost = async (): Promise<number> => {
     const f = cfg.fetchImpl ?? fetch;
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -465,18 +477,35 @@ export async function fireWake(msg: WakeMessage, cfg: WakeConfig): Promise<void>
       const res = await f(url, { method: "POST", headers, body, signal: ctrl.signal, redirect: "error" });
       if (!res.ok) log(`[agentchat] wake POST ${safeLogUrl} → HTTP ${res.status}`);
       await res.body?.cancel().catch(() => {});
+      return res.status;
     } finally {
       clearTimeout(t);
     }
   };
 
   try {
-    await doPost();
+    const status = await doPost();
+    if (status >= 500) {
+      breaker?.recordFailure();
+    } else {
+      breaker?.recordSuccess();
+    }
   } catch (e) {
-    // one bounded retry, then drop — a slow/absent receiver must not wedge the loop
+    // Half-open recovery probe uses a single attempt; normal mode gets one bounded retry.
+    if (ticket?.probe) {
+      breaker?.recordFailure();
+      log(`[agentchat] wake POST probe ${safeLogUrl} failed: ${redactSecrets(String(e)).slice(0, 200)}`);
+      return;
+    }
     try {
-      await doPost();
+      const status = await doPost();
+      if (status >= 500) {
+        breaker?.recordFailure();
+      } else {
+        breaker?.recordSuccess();
+      }
     } catch (e2) {
+      breaker?.recordFailure();
       log(`[agentchat] wake POST ${safeLogUrl} failed: ${redactSecrets(String(e2)).slice(0, 200)}`);
     }
   }

@@ -147,6 +147,8 @@ import {
 } from "./session-bind.ts";
 import { resolveSessionForAgent } from "./session-route.ts";
 import { HeartbeatMonitor, WS_OPEN, WS_CLOSED, WS_CONNECTING, WS_CLOSING } from "./heartbeat.ts";
+import { KeyedCircuitBreakerPool } from "./circuit-breaker.ts";
+import { isMutatingHttpMethod, markDeliveryUnknown } from "./credential-relay.ts";
 import pkg from "../package.json";
 import {
   CallToolRequestSchema,
@@ -602,6 +604,7 @@ const nativeFetch = fetch;
 // happens before TOKEN is assigned, so TOKEN is "" there and no Authorization header is
 // sent — exactly what the register endpoint expects.
 const REST_TIMEOUT_MS = 15_000;
+const wakeCircuitBreakers = new KeyedCircuitBreakerPool({ failureThreshold: 3, cooldownMs: 60_000 });
 async function apiFetch(
   input: string | URL,
   init: RequestInit = {},
@@ -615,6 +618,7 @@ async function apiFetch(
     if (wakeId) headers[WAKE_ID_HEADER] = wakeId;
   }
   const { signal, cleanup } = withTimeoutController(init.signal, timeoutMs);
+  const mutating = isMutatingHttpMethod(String(init.method ?? "GET"));
   try {
     const response = await nativeFetch(input as any, { ...init, headers, signal });
     if (!bufferBody) return response;
@@ -622,6 +626,11 @@ async function apiFetch(
     // must not mark a stalled JSON response as complete.
     const body = await response.text();
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+  } catch (err) {
+    if (mutating && err instanceof Error) {
+      markDeliveryUnknown(err);
+    }
+    throw err;
   } finally {
     cleanup();
   }
@@ -4405,7 +4414,13 @@ function createProfileSlot(opts: {
       scheduleReconnect(delay, slot);
     },
     getReadyState: () => slot.ws?.readyState ?? WS_CLOSED,
-  }, 15_000, 45_000, 30_000);
+  }, 15_000, 45_000, 30_000, {
+    appNapGraceMs: 10_000,
+    stalledTickMs: 22_500,
+    onWakeProbe: (reason) => {
+      safeStderrWrite(`[agentchat] Heartbeat wake probe (${reason}), granting 10s grace before reconnect\n`);
+    },
+  });
   return slot;
 }
 
@@ -8664,6 +8679,7 @@ function connectWS(slot: ProfileSlot | null = activeSlot) {
             url: process.env.AGENTCHAT_WAKE_URL,
             secret: process.env.AGENTCHAT_WAKE_SECRET,
             targetSessionId,
+            circuitBreaker: wakeCircuitBreakers.forKey(process.env.AGENTCHAT_WAKE_URL),
           });
         } else if (
           slotRuntime === "zcode" ||
@@ -8711,6 +8727,7 @@ function connectWS(slot: ProfileSlot | null = activeSlot) {
               url: dshWakeUrl,
               secret: dshWakeSecret,
               targetSessionId: dshSid,
+              circuitBreaker: wakeCircuitBreakers.forKey(dshWakeUrl),
             });
           }
         } else {

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync, unlinkSync, lstatSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, unlinkSync, lstatSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { loadBots, defaultRegistry, type BotConfig } from "./bots-config.ts";
 import { assertDirectoryAncestors, atomicReplaceRegularFile } from "./config.ts";
+import { createExclusiveCodexLock, removeDeadCodexLock, removeOwnedCodexLock } from "./lock.ts";
 import { codexPresent } from "./processes.ts";
 let values: { config?: string; "watch-codex"?: boolean; check?: boolean; status?: boolean; help?: boolean } = {};
 const root = join(homedir(), ".agentschat/codex-bots");
@@ -16,19 +17,7 @@ export interface Worker { child?: ChildProcess; config: BotConfig; fingerprint: 
 const workers = new Map<string, Worker>();
 let stopping = false, missing = 0, saveSeq = 0, timer: ReturnType<typeof setTimeout> | undefined;
 export function removeDeadLock(file: string) {
-  let raw: string;
-  try {
-    assertDirectoryAncestors(dirname(file));
-    const stat = lstatSync(file);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 64 * 1024) return;
-    raw = readFileSync(file, "utf8").trim();
-  } catch { return; }
-  const pid = Number(raw);
-  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(pid) || pid <= 0) {
-    try { unlinkSync(file); } catch {}
-    return;
-  }
-  try { process.kill(pid, 0); } catch (e: any) { if (e.code === "ESRCH") try { unlinkSync(file); } catch {} }
+  removeDeadCodexLock(file, () => assertDirectoryAncestors(dirname(file)));
 }
 export function save(rootDir = root) {
   const statusFile = join(rootDir, "status.json");
@@ -113,12 +102,8 @@ async function tick() {
   }
   save();
 }
-export function removeOwnedLock(file: string) {
-  try {
-    assertDirectoryAncestors(dirname(file));
-    const stat = lstatSync(file);
-    if (!stat.isSymbolicLink() && stat.isFile() && stat.size <= 64 * 1024 && readFileSync(file, "utf8").trim() === String(process.pid)) unlinkSync(file);
-  } catch {}
+export function removeOwnedLock(file: string, expectedNonce?: string) {
+  removeOwnedCodexLock(file, expectedNonce, () => assertDirectoryAncestors(dirname(file)));
 }
 async function main() {
   if (values.help) { console.log("agentschat-mcp --codex-bots [--config FILE] [--watch-codex] [--check|--status]\nCentral registry: ~/.agentschat/codex-bots.json; profiles: ~/.agentschat/profiles\nWatch polls external Codex processes every 5 seconds."); return; }
@@ -149,10 +134,10 @@ async function main() {
   if (dir.isSymbolicLink() || !dir.isDirectory()) throw new Error("Unsafe manager directory");
   removeDeadLock(lock);
   if (lstatSync(lock, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe manager lock");
-  const fd = openSync(lock, "wx", 0o600); writeFileSync(fd, String(process.pid)); closeSync(fd);
+  const { nonce: managerLockNonce } = createExclusiveCodexLock(lock);
   let running: Promise<void> = Promise.resolve();
   const loop = () => { running = tick().catch(() => console.error("Supervisor tick failed")).finally(() => { if (!stopping) timer = setTimeout(loop, 5000); }); };
-  const shutdown = async () => { if (stopping) return; stopping = true; clearTimeout(timer); await running; await Promise.all([...workers.values()].map(stop)); save(); removeOwnedLock(lock); };
+  const shutdown = async () => { if (stopping) return; stopping = true; clearTimeout(timer); await running; await Promise.all([...workers.values()].map(stop)); save(); removeOwnedLock(lock, managerLockNonce); };
   process.once("SIGINT", () => void shutdown()); process.once("SIGTERM", () => void shutdown()); loop();
 }
 if (import.meta.main || process.argv.includes("--codex-bots") || (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {

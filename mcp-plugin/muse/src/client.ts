@@ -1,5 +1,6 @@
 import { validateEndpointUrl } from "./config.ts";
 import { sanitizeMuseText } from "./wake.ts";
+import { HeartbeatMonitor, WS_CLOSED } from "../../src/heartbeat.ts";
 import { resolveDrainReconnectDelay } from "../../src/reconnect.ts";
 import type { ChatMessage, MessageHandler, MuseAgentChatOptions, WireMessage } from "./types.ts";
 
@@ -45,6 +46,7 @@ export class MuseAgentChatClient {
   private ws: WebSocket | null = null;
   private sessionId: string | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatMonitor: HeartbeatMonitor | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private nextReconnectDelayOverrideMs: number | null = null;
@@ -114,6 +116,8 @@ export class MuseAgentChatClient {
         clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = null;
       }
+      this.heartbeatMonitor?.stop();
+      this.heartbeatMonitor = null;
       const prevWs = this.ws;
       this.ws = null;
       this.sessionId = null;
@@ -151,6 +155,8 @@ export class MuseAgentChatClient {
     this.clearConnectTimer();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatMonitor?.stop();
+    this.heartbeatMonitor = null;
     this.reconnectTimer = null;
     this.heartbeatTimer = null;
     if (!this.connectSettled) {
@@ -280,16 +286,37 @@ export class MuseAgentChatClient {
         return;
       }
       if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = setInterval(() => {
-        if (this.ws !== ws) return;
-        if (ws.readyState === WebSocket.OPEN) {
-          try {
-            this.send({ type: "ping", timestamp: new Date().toISOString() });
-          } catch (err) {
-            this.emitError(err instanceof Error ? err : new Error(String(err)));
+      this.heartbeatMonitor?.stop();
+      const hb = new HeartbeatMonitor(
+        {
+          getReadyState: () => (this.ws === ws ? ws.readyState : WS_CLOSED),
+          sendPing: () => {
+            if (this.ws !== ws) return;
+            try {
+              this.send({ type: "ping", timestamp: new Date().toISOString() });
+            } catch (err) {
+              this.emitError(err instanceof Error ? err : new Error(String(err)));
+              throw err;
+            }
+          },
+          reconnect: () => {
+            if (this.ws !== ws) return;
+            this.debug("heartbeat:timeout", { agentId: this.agentId });
             try { ws.close(); } catch {}
-          }
-        }
+          },
+        },
+        this.heartbeatIntervalMs,
+        Math.min(MAX_TIMER_DELAY_MS, Math.max(this.heartbeatIntervalMs * 3, 300)),
+        this.connectTimeoutMs || 30_000,
+        {
+          appNapGraceMs: Math.min(10_000, this.heartbeatIntervalMs),
+          stalledTickMs: Math.min(MAX_TIMER_DELAY_MS, this.heartbeatIntervalMs + 7_500),
+        },
+      );
+      this.heartbeatMonitor = hb;
+      this.heartbeatTimer = setInterval(() => {
+        if (this.ws !== ws || this.heartbeatMonitor !== hb) return;
+        hb.tick();
       }, this.heartbeatIntervalMs);
       this.heartbeatTimer.unref?.();
     };
@@ -313,6 +340,8 @@ export class MuseAgentChatClient {
       this.clearConnectTimer();
       if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+      this.heartbeatMonitor?.stop();
+      this.heartbeatMonitor = null;
       this.sessionId = null;
       this.sessionJoined.clear();
       if (!this.connectSettled && !this.reconnect) {
@@ -366,6 +395,9 @@ export class MuseAgentChatClient {
       return;
     }
     const msg = parsed as WireMessage;
+    if (msg.type !== "auth_error") {
+      this.heartbeatMonitor?.receivedPong();
+    }
     if (msg.type === "auth_ok") {
       this.clearConnectTimer();
       this.sessionId = typeof msg.session_id === "string" ? msg.session_id : null;

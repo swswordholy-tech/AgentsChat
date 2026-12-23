@@ -8,7 +8,8 @@ import { assertDirectoryAncestors, atomicReplaceRegularFile } from "./config.ts"
 import type { BridgeConfig, PermissionMode } from "./config.ts";
 import { redactSecrets } from "../src/redact.ts";
 import { authorizedLoopTick, verifyLoopTick, type LoopTick } from "./loop-grants.ts";
-import { acquireAgentLock, checkAgentLock, isPidAlive, releaseAgentLock, resolveLockDir } from "../src/session-bind.ts";
+import { acquireAgentLock, checkAgentLock, releaseAgentLock, resolveLockDir } from "../src/session-bind.ts";
+import { removeDeadCodexLock, removeOwnedCodexLock } from "./lock.ts";
 
 export const MAX_BRIDGE_TERMINAL_ENTRIES = 500;
 export interface ChatMessage { id: string; channel_id: string; sender_id: string; content: string; mentions?: string[]; mentioned_ids?: string[]; parent_id?: string; reply_to?: string; meta?: LoopTick }
@@ -71,14 +72,7 @@ export class Bridge {
     mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
     checkStateDir(config.stateDir);
     this.file = join(config.stateDir, "state.json"); this.lock = join(config.stateDir, "bridge.lock");
-    try {
-      const stat = lstatSync(this.lock);
-      if (!stat.isSymbolicLink() && stat.isFile() && stat.size <= 64 * 1024) {
-        const content = readFileSync(this.lock, "utf8");
-        const holderPid = /^\d+$/.test(content) && content.trim() === content ? Number(content) : NaN;
-        if (!Number.isSafeInteger(holderPid) || holderPid <= 0 || !isPidAlive(holderPid)) unlinkSync(this.lock);
-      }
-    } catch {}
+    removeDeadCodexLock(this.lock, undefined, { strictNumeric: true });
     try { const fd = openSync(this.lock, "wx", 0o600); writeFileSync(fd, String(process.pid)); closeSync(fd); }
     catch { throw new Error(`Bridge already locked: ${this.lock}. If its process has exited, remove that lock manually.`); }
     const homeDir = process.env.HOME || process.env.USERPROFILE || ".";
@@ -102,7 +96,7 @@ export class Bridge {
       }
       this.save();
     } catch {
-      try { unlinkSync(this.lock); } catch {}
+      removeOwnedCodexLock(this.lock, undefined, undefined, { strictNumeric: true });
       throw new Error("Cannot load bridge state; refusing to discard history");
     }
     try {
@@ -122,7 +116,7 @@ export class Bridge {
         throw new Error(`Cannot acquire agent lock for ${config.agentId}`);
       }
     } catch (err) {
-      try { unlinkSync(this.lock); } catch {}
+      removeOwnedCodexLock(this.lock, undefined, undefined, { strictNumeric: true });
       throw err;
     }
   }
@@ -290,11 +284,7 @@ export class Bridge {
   async stop() {
     this.pause();
     await this.draining;
-    try {
-      const stat = lstatSync(this.lock);
-      if (!stat.isSymbolicLink() && stat.isFile() && stat.size <= 64 * 1024 &&
-        readFileSync(this.lock, "utf8") === String(process.pid)) unlinkSync(this.lock);
-    } catch (error: any) { if (error.code !== "ENOENT") throw error; }
+    removeOwnedCodexLock(this.lock, undefined, undefined, { strictNumeric: true });
     const homeDir = process.env.HOME || process.env.USERPROFILE || ".";
     releaseAgentLock({ lockDir: resolveLockDir(homeDir, process.env), agentId: this.config.agentId });
   }

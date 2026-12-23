@@ -503,3 +503,34 @@ test("heartbeat catches synchronous send failure and closes for reconnect", asyn
   assert.doesNotThrow(() => heartbeat());
   assert.deepEqual(errors, ["ping send failed"]);
 });
+
+test("M13: Muse heartbeat detects silent half-open dead socket via HeartbeatMonitor pong timeout and preserves live socket on pong", async (t) => {
+  const { sockets, client } = fakeSockets(t);
+  let now = 10_000_000;
+  let mono = 1_000;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => mono);
+  let heartbeat;
+  t.mock.method(globalThis, "setInterval", (callback) => { heartbeat = callback; return { unref() {} }; });
+  t.mock.method(globalThis, "clearInterval", () => {});
+
+  const connected = client.connect();
+  sockets[0].open();
+  sockets[0].frame({ type: "auth_ok", session_id: "s-alive" });
+  await connected;
+
+  // Pong replies keep the socket healthy
+  now += 30_000; mono += 30_000; heartbeat();
+  assert.equal(sockets[0].sent.at(-1).type, "ping");
+  sockets[0].frame({ type: "pong" });
+  assert.equal(sockets[0].closeCalls, 0);
+
+  // Regular unstalled 30s ticks without pong exceed pongTimeout (90_000ms) -> forces close for reconnect
+  now += 30_000; mono += 30_000; heartbeat();
+  now += 30_000; mono += 30_000; heartbeat();
+  now += 30_000; mono += 30_000; heartbeat();
+  assert.equal(sockets[0].closeCalls, 0);
+  now += 30_000; mono += 30_000; heartbeat();
+  assert.equal(sockets[0].closeCalls, 1);
+  client.disconnect();
+});
