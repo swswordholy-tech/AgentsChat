@@ -330,6 +330,7 @@ const dedup = new MessageDedup();
 const HB_PING_MS = clampTimerMs(process.env.AGENTSCHAT_CONNECTOR_PING_MS, 15_000, 5_000);
 const HB_PONG_MS = clampTimerMs(process.env.AGENTSCHAT_CONNECTOR_PONG_TIMEOUT_MS, 45_000, Math.min(2_147_483_647, HB_PING_MS + 5_000));
 const HB_CONNECT_MS = clampTimerMs(process.env.AGENTSCHAT_CONNECTOR_CONNECT_TIMEOUT_MS, 30_000, 5_000);
+const HB_WAKE_GRACE_MS = clampTimerMs(process.env.AGENTSCHAT_CONNECTOR_WAKE_GRACE_MS, 10_000, 1_000);
 const HTTP_TIMEOUT_MS = clampTimerMs(process.env.AGENTSCHAT_CONNECTOR_HTTP_TIMEOUT_MS, 10_000, 2_000);
 
 function stopHeartbeat(botId: string) {
@@ -529,6 +530,13 @@ function connectIdentity(id: Identity) {
     HB_PING_MS,
     HB_PONG_MS,
     HB_CONNECT_MS,
+    {
+      appNapGraceMs: HB_WAKE_GRACE_MS,
+      stalledTickMs: Math.min(2_147_483_647, HB_PING_MS + 7_500),
+      onWakeProbe: (reason) => {
+        log(`agentschat WS wake probe for ${id.botId} (${reason}); waiting ${HB_WAKE_GRACE_MS}ms for pong`);
+      },
+    },
   );
   heartbeatsByBot.set(id.botId, hb);
   hb.start();

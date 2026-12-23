@@ -1847,9 +1847,9 @@ ${text}`,
 }
 
 // codex/run.ts
-import { readFileSync as readFileSync11, lstatSync as lstatSync12 } from "node:fs";
+import { readFileSync as readFileSync12, lstatSync as lstatSync13 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
-import { join as join13, dirname as dirname6 } from "node:path";
+import { join as join13, dirname as dirname5 } from "node:path";
 
 // codex/bots-config.ts
 import { readFileSync as readFileSync3, realpathSync as realpathSync3, mkdirSync as mkdirSync3, lstatSync as lstatSync4 } from "node:fs";
@@ -2412,9 +2412,9 @@ function isTeamLeadSkillInvocation(prompt) {
 }
 
 // codex/bridge.ts
-import { lstatSync as lstatSync10, mkdirSync as mkdirSync7, readFileSync as readFileSync9, writeFileSync as writeFileSync5, openSync as openSync2, closeSync as closeSync2, unlinkSync as unlinkSync6 } from "node:fs";
+import { lstatSync as lstatSync11, mkdirSync as mkdirSync7, readFileSync as readFileSync10, writeFileSync as writeFileSync6, openSync as openSync4, closeSync as closeSync4, unlinkSync as unlinkSync6 } from "node:fs";
 import { join as join11 } from "node:path";
-import { randomBytes as randomBytes2 } from "node:crypto";
+import { randomBytes as randomBytes3 } from "node:crypto";
 
 // codex/thread-history.ts
 import { createHash as createHash2, randomBytes } from "node:crypto";
@@ -2641,27 +2641,12 @@ async function verifyLoopTick(raw, config, owner, list, opts) {
 
 // src/session-bind.ts
 import { createHash as createHash3 } from "node:crypto";
-import { closeSync, lstatSync as lstatSync9, mkdirSync as mkdirSync6, openSync, readFileSync as readFileSync8, readSync, readdirSync as readdirSync4, readlinkSync as readlinkSync3, realpathSync as realpathSync5, statSync as statSync2, unlinkSync as unlinkSync5 } from "node:fs";
+import { closeSync as closeSync2, lstatSync as lstatSync9, mkdirSync as mkdirSync6, openSync as openSync2, readFileSync as readFileSync8, readSync as readSync2, readdirSync as readdirSync3, readlinkSync as readlinkSync3, realpathSync as realpathSync4, statSync as statSync2 } from "node:fs";
 import { homedir as homedir6, tmpdir as tmpdir2 } from "node:os";
-import { isAbsolute as isAbsolute6, join as join10, parse as parse3, resolve as resolve7 } from "node:path";
+import { isAbsolute as isAbsolute6, join as join10, parse as parse3, resolve as resolve6 } from "node:path";
 
 // src/profile-store.ts
-import {
-  lstatSync as lstatSync8,
-  realpathSync as realpathSync4,
-  writeFileSync as writeFileSync4,
-  renameSync as renameSync3,
-  copyFileSync as copyFileSync2,
-  chmodSync as chmodSync3,
-  unlinkSync as unlinkSync4,
-  readdirSync as readdirSync3,
-  readFileSync as readFileSync7
-} from "fs";
-import { dirname as dirname4, join as join8, resolve as resolve5 } from "path";
-var defaultWarn = (m) => process.stderr.write(m);
 var MAX_PROFILE_JSON_BYTES = 64 * 1024;
-var MAX_PROFILE_PATH_LEN = 4096;
-var CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
 var RESERVED_PROTO_STEMS = new Set([
   "__proto__",
   "constructor",
@@ -2669,169 +2654,6 @@ var RESERVED_PROTO_STEMS = new Set([
   ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
 ]);
 var DARWIN_SYSTEM_SYMLINKS = new Set(["/var", "/tmp", "/etc"]);
-function sanitizeWarnPart(value) {
-  return redactSecrets(String(value ?? "")).replace(/\b(https?:\/\/?)([^/\s@]*@)/gi, "$1[REDACTED]@").replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "[REDACTED]").replace(/(?:ac_|mcp_at_|mcp_rt_|mcp_|agent_key_|sk-|whsec_|rk_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|hf_|npm_|mr_|AIza|(?:AKIA|ASIA))[A-Za-z0-9_+/=.-]{8,}/g, "[REDACTED]").replace(CONTROL_CHAR_GLOBAL_RE, "?");
-}
-function safeLstat(target) {
-  try {
-    return lstatSync8(target);
-  } catch (err) {
-    if (err && err.code === "ENOENT")
-      return;
-    throw err;
-  }
-}
-function isAllowedDarwinSystemSymlink(dirPath) {
-  if (process.platform !== "darwin" || !DARWIN_SYSTEM_SYMLINKS.has(dirPath))
-    return false;
-  try {
-    const resolved = realpathSync4(dirPath);
-    if (resolved !== `/private${dirPath}`)
-      return false;
-    const privSt = lstatSync8("/private");
-    if (!privSt.isDirectory() || privSt.isSymbolicLink())
-      return false;
-    const realSt = lstatSync8(resolved);
-    return realSt.isDirectory() && !realSt.isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
-function hasSafeRawDotDotAncestors(targetPath) {
-  if (!targetPath.includes(".."))
-    return true;
-  const rawParent = dirname4(targetPath);
-  const parts = rawParent.split(/[\\/]+/);
-  let acc = rawParent.startsWith("/") ? "/" : /^[A-Za-z]:/.test(rawParent) ? parts[0] + "\\" : process.cwd();
-  const startIdx = rawParent.startsWith("/") ? 1 : /^[A-Za-z]:/.test(rawParent) ? 1 : 0;
-  for (let i = startIdx;i < parts.length; i++) {
-    const seg = parts[i];
-    if (!seg || seg === ".")
-      continue;
-    acc = seg === ".." ? dirname4(acc) : join8(acc, seg);
-    const st = safeLstat(acc);
-    if (st) {
-      if (st.isSymbolicLink()) {
-        if (!isAllowedDarwinSystemSymlink(acc))
-          return false;
-      } else if (!st.isDirectory()) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-function hasSafeAncestorDirs(targetPath) {
-  if (!hasSafeRawDotDotAncestors(targetPath))
-    return false;
-  let cur = dirname4(resolve5(targetPath));
-  for (let depth = 0;depth < 64; depth += 1) {
-    const st = safeLstat(cur);
-    if (st) {
-      if (st.isSymbolicLink()) {
-        if (!isAllowedDarwinSystemSymlink(cur))
-          return false;
-      } else if (!st.isDirectory()) {
-        return false;
-      }
-    }
-    const parent = dirname4(cur);
-    if (parent === cur)
-      break;
-    cur = parent;
-  }
-  return true;
-}
-function safeWriteProfile(path, data, warn = defaultWarn) {
-  if (typeof path !== "string" || !path || path.length > MAX_PROFILE_PATH_LEN || path.includes("\x00")) {
-    throw new Error(`Refusing to write profile into invalid path: ${sanitizeWarnPart(path)}`);
-  }
-  const parentDir = dirname4(path);
-  const parentStat = safeLstat(parentDir);
-  if (!parentStat || parentStat.isSymbolicLink() || !parentStat.isDirectory() || !hasSafeAncestorDirs(path)) {
-    throw new Error(`Refusing to write profile into invalid or symlinked parent directory: ${sanitizeWarnPart(parentDir)}`);
-  }
-  const pathStat = safeLstat(path);
-  if (pathStat?.isSymbolicLink()) {
-    throw new Error(`Refusing to write profile through symlink: ${sanitizeWarnPart(path)}`);
-  }
-  if (pathStat && !pathStat.isFile() && !pathStat.isDirectory()) {
-    throw new Error(`Refusing to write profile into non-regular target: ${sanitizeWarnPart(path)}`);
-  }
-  const tmp = path + ".tmp";
-  const tmpStat = safeLstat(tmp);
-  if (tmpStat) {
-    try {
-      unlinkSync4(tmp);
-    } catch (e) {
-      warn(`[agentchat] WARNING: stale ${sanitizeWarnPart(tmp)} could not be removed: ${sanitizeWarnPart(e)}
-`);
-    }
-  }
-  writeFileSync4(tmp, JSON.stringify(data, null, 2), { mode: 384, flag: "wx" });
-  const currentParent = safeLstat(parentDir);
-  if (!currentParent || currentParent.isSymbolicLink() || !currentParent.isDirectory() || !hasSafeAncestorDirs(path)) {
-    try {
-      unlinkSync4(tmp);
-    } catch {}
-    throw new Error(`Refusing to write profile into symlinked parent directory: ${sanitizeWarnPart(parentDir)}`);
-  }
-  if (safeLstat(path)?.isSymbolicLink()) {
-    try {
-      unlinkSync4(tmp);
-    } catch {}
-    throw new Error(`Refusing to overwrite symlinked profile: ${sanitizeWarnPart(path)}`);
-  }
-  try {
-    renameSync3(tmp, path);
-  } catch (err) {
-    if (process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EACCES")) {
-      const winTarget = safeLstat(path);
-      if (winTarget?.isSymbolicLink() || winTarget?.isDirectory()) {
-        try {
-          unlinkSync4(tmp);
-        } catch {}
-        throw new Error(`Refusing to overwrite symlinked or directory profile: ${sanitizeWarnPart(path)}`);
-      }
-      copyFileSync2(tmp, path);
-      try {
-        unlinkSync4(tmp);
-      } catch {}
-    } else {
-      throw err;
-    }
-  }
-  if (process.platform !== "win32") {
-    const postStat = safeLstat(path);
-    if (!postStat || postStat.isSymbolicLink() || !postStat.isFile()) {
-      warn(`[agentchat] WARNING: could not verify permissions of ${sanitizeWarnPart(path)}: non-regular target
-`);
-      return;
-    }
-    try {
-      chmodSync3(path, 384);
-    } catch (e) {
-      warn(`[agentchat] WARNING: could not chmod ${sanitizeWarnPart(path)} to 0600: ${sanitizeWarnPart(e)}
-`);
-    }
-    try {
-      const verified = safeLstat(path);
-      if (!verified || verified.isSymbolicLink() || !verified.isFile()) {
-        warn(`[agentchat] WARNING: could not verify permissions of ${sanitizeWarnPart(path)}: non-regular target
-`);
-        return;
-      }
-      const mode = verified.mode & 511;
-      if (mode !== 384) {
-        warn(`[agentchat] WARNING: ${sanitizeWarnPart(path)} is mode ${mode.toString(8)}, expected 600 — it holds your agent key. Fix: chmod 600 ${sanitizeWarnPart(path)}
-`);
-      }
-    } catch (e) {
-      warn(`[agentchat] WARNING: could not verify permissions of ${sanitizeWarnPart(path)}: ${sanitizeWarnPart(e)}
-`);
-    }
-  }
-}
 var NON_PROFILE_JSON_FILES = new Set([
   "session-binds.json",
   "session-binds.meta.json",
@@ -2861,7 +2683,7 @@ var NON_PROFILE_JSON_FILES = new Set([
 
 // src/gemini-desktop.ts
 import { homedir as homedir5, tmpdir } from "node:os";
-import { basename, dirname as dirname5, isAbsolute as isAbsolute5, join as join9, resolve as resolve6 } from "node:path";
+import { basename, dirname as dirname4, isAbsolute as isAbsolute5, join as join8, resolve as resolve5 } from "node:path";
 
 // src/mentions.ts
 var PROTOTYPE_MENTION_IDS = new Set(["__proto__", "constructor", "prototype"]);
@@ -2946,7 +2768,520 @@ var UNSAFE_PROTO_KEYS = new Set([
   "prototype",
   ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
 ]);
-var DEFAULT_GEMINI_GUI_LOCK_PATH = join9(tmpdir(), "agentschat-gemini-desktop-gui.lock");
+var DEFAULT_GEMINI_GUI_LOCK_PATH = join8(tmpdir(), "agentschat-gemini-desktop-gui.lock");
+
+// src/lock-ownership.ts
+import { spawnSync } from "node:child_process";
+import { randomBytes as randomBytes2 } from "node:crypto";
+import {
+  chmodSync as chmodSync3,
+  closeSync,
+  constants as constants2,
+  copyFileSync as copyFileSync2,
+  fstatSync,
+  lstatSync as lstatSync8,
+  openSync,
+  readFileSync as readFileSync7,
+  readSync,
+  renameSync as renameSync3,
+  unlinkSync as unlinkSync4,
+  writeFileSync as writeFileSync4
+} from "node:fs";
+import { endianness } from "node:os";
+import { join as join9 } from "node:path";
+var START_TIME_TOLERANCE_MS = 1e4;
+var PROCESS_HINT_MAX_CHARS = 64;
+var CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
+var PS_LSTART_COMM_RE = /^([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$/;
+var AT_NULL = 0;
+var AT_CLKTCK = 17;
+var cachedLinuxTicksPerSecond;
+var cachedSelfSnapshot = null;
+function defaultReadTextSync(path) {
+  try {
+    return readFileSync7(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+function defaultReadBufferSync(path) {
+  try {
+    return readFileSync7(path);
+  } catch {
+    return null;
+  }
+}
+function defaultRunPsSync(pid) {
+  try {
+    const res = spawnSync("ps", ["-p", String(pid), "-o", "lstart=,comm="], {
+      encoding: "utf8",
+      timeout: 500,
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" }
+    });
+    if (res.error || res.status !== 0 || typeof res.stdout !== "string") {
+      return null;
+    }
+    return res.stdout;
+  } catch {
+    return null;
+  }
+}
+function defaultKillFn(pid, sig) {
+  process.kill(pid, sig);
+}
+function sanitizeProcessHint(raw) {
+  if (typeof raw !== "string")
+    return null;
+  let cleaned = raw.replace(CONTROL_CHAR_GLOBAL_RE, "").trim();
+  if (!cleaned)
+    return null;
+  cleaned = cleaned.replace(/\s+(?:--?[A-Za-z0-9]|https?:\/\/).*$/i, "").trim().replace(/[\\/]+$/, "");
+  if (!cleaned)
+    return null;
+  const lastSep = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
+  const base = lastSep >= 0 ? cleaned.slice(lastSep + 1).trim() : cleaned;
+  if (!base)
+    return null;
+  return base.slice(0, PROCESS_HINT_MAX_CHARS);
+}
+function parseLinuxProcStat(stat) {
+  if (typeof stat !== "string" || !stat)
+    return null;
+  const openParen = stat.indexOf("(");
+  const closeParen = stat.lastIndexOf(")");
+  if (openParen === -1 || closeParen <= openParen)
+    return null;
+  const commRaw = stat.slice(openParen + 1, closeParen);
+  const afterComm = stat.slice(closeParen + 1).trimStart();
+  if (!afterComm)
+    return null;
+  const fields = afterComm.split(/\s+/);
+  const rawTicks = fields[19];
+  if (!rawTicks || !/^\d+$/.test(rawTicks))
+    return null;
+  const startTicksNum = Number(rawTicks);
+  if (!Number.isSafeInteger(startTicksNum) || startTicksNum < 0)
+    return null;
+  return {
+    startTicks: rawTicks,
+    startTicksNum,
+    comm: sanitizeProcessHint(commRaw)
+  };
+}
+function parseLinuxBootTimeSeconds(procStat) {
+  if (typeof procStat !== "string" || !procStat)
+    return null;
+  for (const line of procStat.split(/\r?\n/)) {
+    if (!line.startsWith("btime "))
+      continue;
+    const val = Number(line.slice(6).trim().split(/\s+/)[0]);
+    if (Number.isFinite(val) && val > 0)
+      return val;
+  }
+  return null;
+}
+function parseLinuxAuxvClkTck(auxv, options) {
+  if (!Buffer.isBuffer(auxv) || auxv.length === 0)
+    return null;
+  const wordSize = options?.wordSize ?? (process.arch.includes("64") || process.arch === "s390x" ? 8 : 4);
+  const littleEndian = options?.littleEndian ?? endianness() === "LE";
+  const pairBytes = wordSize * 2;
+  const readWord = (offset) => {
+    if (wordSize === 8) {
+      return Number(littleEndian ? auxv.readBigUInt64LE(offset) : auxv.readBigUInt64BE(offset));
+    }
+    return littleEndian ? auxv.readUInt32LE(offset) : auxv.readUInt32BE(offset);
+  };
+  for (let offset = 0;offset + pairBytes <= auxv.length; offset += pairBytes) {
+    const type = readWord(offset);
+    const value = readWord(offset + wordSize);
+    if (type === AT_NULL)
+      break;
+    if (type === AT_CLKTCK) {
+      return Number.isSafeInteger(value) && value > 0 ? value : null;
+    }
+  }
+  return null;
+}
+function getLinuxClkTck(deps) {
+  if (deps?.linuxClkTck !== undefined)
+    return deps.linuxClkTck;
+  if (!deps && cachedLinuxTicksPerSecond !== undefined) {
+    return cachedLinuxTicksPerSecond;
+  }
+  const readBuf = deps?.readBufferSync ?? defaultReadBufferSync;
+  const raw = readBuf("/proc/self/auxv");
+  const parsed = raw ? parseLinuxAuxvClkTck(raw) : null;
+  if (!deps)
+    cachedLinuxTicksPerSecond = parsed;
+  return parsed;
+}
+function parsePsLstartAndComm(stdout) {
+  if (typeof stdout !== "string" || !stdout)
+    return null;
+  const firstLine = stdout.split(/\r?\n/).map((line) => line.trimStart()).find((line) => line.length > 0);
+  if (!firstLine)
+    return null;
+  const match = firstLine.match(PS_LSTART_COMM_RE);
+  if (!match)
+    return null;
+  const lstartRaw = match[1];
+  const startedAtMs = Date.parse(`${lstartRaw} UTC`);
+  if (!Number.isFinite(startedAtMs) || startedAtMs <= 0)
+    return null;
+  const processHint = match[2] ? sanitizeProcessHint(match[2]) : null;
+  return { startedAtMs, processHint };
+}
+function readLinuxBootId(readTextSync) {
+  const raw = readTextSync("/proc/sys/kernel/random/boot_id");
+  const trimmed = raw?.trim() ?? "";
+  return trimmed ? trimmed : null;
+}
+function inspectLinuxProcessSnapshot(pid, deps) {
+  const readText = deps?.readTextSync ?? defaultReadTextSync;
+  const statText = readText(`/proc/${pid}/stat`);
+  const parsedStat = statText ? parseLinuxProcStat(statText) : null;
+  const bootId = readLinuxBootId(readText);
+  const commText = readText(`/proc/${pid}/comm`);
+  const processHint = sanitizeProcessHint(commText) ?? parsedStat?.comm ?? null;
+  let startedAtMs = null;
+  if (parsedStat) {
+    const procStat = readText("/proc/stat");
+    const btimeSec = procStat ? parseLinuxBootTimeSeconds(procStat) : null;
+    const clkTck = getLinuxClkTck(deps);
+    if (btimeSec !== null && clkTck !== null) {
+      startedAtMs = Math.round(btimeSec * 1000 + parsedStat.startTicksNum / clkTck * 1000);
+    }
+  }
+  const readable = Boolean(parsedStat || startedAtMs !== null);
+  return {
+    readable,
+    snapshot: {
+      startedAtMs,
+      linuxStartTicks: parsedStat?.startTicks ?? null,
+      bootId,
+      processHint
+    }
+  };
+}
+function getSelfProcessSnapshot(deps) {
+  if (!deps && cachedSelfSnapshot && cachedSelfSnapshot.pid === process.pid) {
+    return cachedSelfSnapshot.snapshot;
+  }
+  const platform = deps?.platform ?? process.platform;
+  const nowMs = deps?.nowMs ?? Date.now;
+  const readText = deps?.readTextSync ?? defaultReadTextSync;
+  let snapshot;
+  if (platform === "linux") {
+    const linux = inspectLinuxProcessSnapshot(process.pid, deps);
+    const procSelfHint = linux.snapshot.processHint ?? sanitizeProcessHint(process.execPath);
+    const fallbackStartedAtMs = linux.snapshot.startedAtMs ?? Math.round(nowMs() - process.uptime() * 1000);
+    snapshot = {
+      startedAtMs: Number.isFinite(fallbackStartedAtMs) && fallbackStartedAtMs > 0 ? fallbackStartedAtMs : null,
+      linuxStartTicks: linux.snapshot.linuxStartTicks ?? null,
+      bootId: linux.snapshot.bootId ?? readLinuxBootId(readText),
+      processHint: procSelfHint
+    };
+  } else {
+    const approxStartedAtMs = Math.round(nowMs() - process.uptime() * 1000);
+    snapshot = {
+      startedAtMs: Number.isFinite(approxStartedAtMs) && approxStartedAtMs > 0 ? approxStartedAtMs : null,
+      linuxStartTicks: null,
+      bootId: null,
+      processHint: sanitizeProcessHint(process.execPath)
+    };
+  }
+  if (!deps) {
+    cachedSelfSnapshot = { pid: process.pid, snapshot };
+  }
+  return snapshot;
+}
+function captureProcessIdentitySnapshot(pid, deps) {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
+    return null;
+  }
+  if (pid === process.pid && !deps) {
+    return getSelfProcessSnapshot();
+  }
+  const platform = deps?.platform ?? process.platform;
+  if (platform === "linux") {
+    const linux = inspectLinuxProcessSnapshot(pid, deps);
+    if (linux.readable)
+      return linux.snapshot;
+    const runPs2 = deps?.runPsSync ?? defaultRunPsSync;
+    const psOut2 = runPs2(pid);
+    const parsed2 = psOut2 ? parsePsLstartAndComm(psOut2) : null;
+    if (!parsed2)
+      return linux.snapshot;
+    return {
+      startedAtMs: parsed2.startedAtMs,
+      linuxStartTicks: linux.snapshot.linuxStartTicks ?? null,
+      bootId: linux.snapshot.bootId ?? null,
+      processHint: parsed2.processHint ?? linux.snapshot.processHint ?? null
+    };
+  }
+  if (platform === "win32") {
+    if (pid === process.pid) {
+      return getSelfProcessSnapshot(deps);
+    }
+    return null;
+  }
+  const runPs = deps?.runPsSync ?? defaultRunPsSync;
+  const psOut = runPs(pid);
+  const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
+  if (!parsed) {
+    if (pid === process.pid)
+      return getSelfProcessSnapshot(deps);
+    return null;
+  }
+  return {
+    startedAtMs: parsed.startedAtMs,
+    linuxStartTicks: null,
+    bootId: null,
+    processHint: parsed.processHint
+  };
+}
+function probeSignal(pid, killFn) {
+  try {
+    killFn(pid, 0);
+    return "alive";
+  } catch (err) {
+    const code = err && typeof err === "object" ? err.code : undefined;
+    if (code === "ESRCH")
+      return "esrch";
+    if (code === "EPERM")
+      return "eperm";
+    return "error";
+  }
+}
+function inspectLockHolderLiveness(record, deps) {
+  if (!record || typeof record.pid !== "number" || !Number.isSafeInteger(record.pid) || record.pid <= 0) {
+    return "exited";
+  }
+  const killFn = deps?.killFn ?? defaultKillFn;
+  const platform = deps?.platform ?? process.platform;
+  const hasStartTime = typeof record.startedAtMs === "number" && Number.isFinite(record.startedAtMs) && record.startedAtMs > 0;
+  const hasLinuxIncarnation = typeof record.linuxStartTicks === "string" && record.linuxStartTicks.length > 0 && typeof record.bootId === "string" && record.bootId.length > 0;
+  const hasIncarnation = hasStartTime || hasLinuxIncarnation;
+  const initialSignal = probeSignal(record.pid, killFn);
+  if (initialSignal === "esrch")
+    return "exited";
+  if (!hasIncarnation) {
+    return initialSignal === "alive" ? "live" : "unverifiable";
+  }
+  if (initialSignal === "error") {
+    return "unverifiable";
+  }
+  if (platform === "linux") {
+    const linux = inspectLinuxProcessSnapshot(record.pid, deps);
+    if (hasLinuxIncarnation && linux.snapshot.linuxStartTicks && linux.snapshot.bootId) {
+      return linux.snapshot.linuxStartTicks === record.linuxStartTicks && linux.snapshot.bootId === record.bootId ? "live" : "exited";
+    }
+    if (hasStartTime && linux.snapshot.startedAtMs !== null) {
+      return Math.abs(linux.snapshot.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+    }
+    if (hasStartTime) {
+      const runPs = deps?.runPsSync ?? defaultRunPsSync;
+      const psOut = runPs(record.pid);
+      const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
+      if (parsed) {
+        return Math.abs(parsed.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+      }
+    }
+    return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
+  }
+  if (platform === "win32") {
+    if (record.pid === process.pid && !deps && hasStartTime) {
+      const self = getSelfProcessSnapshot();
+      if (self.startedAtMs !== null) {
+        return Math.abs(self.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+      }
+    }
+    return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
+  }
+  if (record.pid === process.pid && !deps && hasStartTime) {
+    const self = getSelfProcessSnapshot();
+    if (self.startedAtMs !== null) {
+      return Math.abs(self.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+    }
+  }
+  if (hasStartTime) {
+    const runPs = deps?.runPsSync ?? defaultRunPsSync;
+    const psOut = runPs(record.pid);
+    const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
+    if (parsed) {
+      return Math.abs(parsed.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+    }
+  }
+  return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
+}
+function toStatIdentity(st) {
+  return {
+    dev: Number(st.dev),
+    ino: Number(st.ino),
+    mtimeMs: Number(st.mtimeMs),
+    size: Number(st.size)
+  };
+}
+function safeLstat(path) {
+  try {
+    return lstatSync8(path);
+  } catch {
+    return null;
+  }
+}
+function readBoundedFdUtf8(fd, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  const buf = Buffer.allocUnsafe(Math.min(8192, maxBytes + 1));
+  while (true) {
+    const remaining = maxBytes + 1 - total;
+    const toRead = Math.min(buf.length, remaining);
+    if (toRead <= 0)
+      return null;
+    const n = readSync(fd, buf, 0, toRead, null);
+    if (n === 0)
+      break;
+    total += n;
+    if (total > maxBytes)
+      return null;
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+function readLockSnapshot(file, maxBytes) {
+  const preStat = safeLstat(file);
+  if (!preStat)
+    return { kind: "missing" };
+  if (preStat.isSymbolicLink())
+    return { kind: "symlink" };
+  if (!preStat.isFile())
+    return { kind: "missing" };
+  let fd;
+  try {
+    fd = openSync(file, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0));
+  } catch (err) {
+    const code = err && typeof err === "object" ? err.code : undefined;
+    if (code === "ELOOP")
+      return { kind: "symlink" };
+    return { kind: "missing" };
+  }
+  try {
+    const fst = fstatSync(fd);
+    if (fst.isSymbolicLink())
+      return { kind: "symlink" };
+    if (!fst.isFile())
+      return { kind: "missing" };
+    const stat = toStatIdentity(fst);
+    if (fst.size > maxBytes) {
+      return { kind: "corrupt", stat };
+    }
+    const text = readBoundedFdUtf8(fd, maxBytes);
+    if (text === null) {
+      return { kind: "corrupt", stat };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { kind: "corrupt", stat };
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__") || typeof parsed.pid !== "number" || typeof parsed.agentId !== "string") {
+      return { kind: "corrupt", stat };
+    }
+    return { kind: "ok", stat, record: parsed };
+  } catch {
+    return { kind: "missing" };
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {}
+  }
+}
+function unlinkIfSameLockSnapshot(file, snapshot, maxBytes = 64 * 1024) {
+  if (snapshot.kind !== "ok" && snapshot.kind !== "corrupt") {
+    return false;
+  }
+  const curStat = safeLstat(file);
+  if (!curStat || curStat.isSymbolicLink() || !curStat.isFile()) {
+    return false;
+  }
+  if (Number(curStat.dev) !== snapshot.stat.dev || Number(curStat.ino) !== snapshot.stat.ino) {
+    return false;
+  }
+  const curSnap = readLockSnapshot(file, maxBytes);
+  if (curSnap.kind === "missing" || curSnap.kind === "symlink") {
+    return false;
+  }
+  if (curSnap.stat.dev !== snapshot.stat.dev || curSnap.stat.ino !== snapshot.stat.ino) {
+    return false;
+  }
+  if (snapshot.kind === "ok") {
+    if (curSnap.kind !== "ok")
+      return false;
+    if (snapshot.record.lockNonce) {
+      if (curSnap.record.lockNonce !== snapshot.record.lockNonce)
+        return false;
+    } else {
+      if (curSnap.stat.mtimeMs !== snapshot.stat.mtimeMs || curSnap.record.pid !== snapshot.record.pid || curSnap.record.updatedAt !== snapshot.record.updatedAt) {
+        return false;
+      }
+    }
+  } else {
+    if (curSnap.kind !== "corrupt")
+      return false;
+    if (curSnap.stat.mtimeMs !== snapshot.stat.mtimeMs)
+      return false;
+  }
+  try {
+    unlinkSync4(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function generateLockNonce() {
+  return randomBytes2(8).toString("hex");
+}
+function writeLockFileAtomically(opts) {
+  const { lockDir, file, lockNonce, data, isSafeDir, isSafeTarget, deps } = opts;
+  const tmp = join9(lockDir, `.p.${process.pid}.${lockNonce}.tmp`);
+  const chmod = deps?.chmodFn ?? chmodSync3;
+  const rename = deps?.renameFn ?? renameSync3;
+  if (!isSafeDir(lockDir) || !isSafeTarget(file)) {
+    throw new Error("Refusing to write lock into unsafe directory or target");
+  }
+  try {
+    writeFileSync4(tmp, JSON.stringify(data, null, 2), { mode: 384, flag: "wx" });
+    if (process.platform !== "win32") {
+      chmod(tmp, 384);
+    }
+    if (!isSafeDir(lockDir) || !isSafeTarget(file)) {
+      throw new Error("Refusing to replace unsafe lock target after staging");
+    }
+    try {
+      rename(tmp, file);
+    } catch (err) {
+      if (process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EACCES")) {
+        if (!isSafeTarget(file)) {
+          throw new Error("Refusing to overwrite unsafe Windows lock target");
+        }
+        copyFileSync2(tmp, file);
+        try {
+          unlinkSync4(tmp);
+        } catch {}
+      } else {
+        throw err;
+      }
+    }
+  } finally {
+    if (safeLstat(tmp)) {
+      try {
+        unlinkSync4(tmp);
+      } catch {}
+    }
+  }
+}
 
 // src/session-bind.ts
 function isPidAlive(pid) {
@@ -3001,20 +3336,6 @@ var RESERVED_BIND_SIDECARS = new Set([
   "dsh",
   "muse"
 ]);
-function readBoundedRegularJson(path, maxBytes) {
-  try {
-    const st = lstatSync9(path);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes)
-      return null;
-    const parsed = JSON.parse(readFileSync8(path, "utf8"));
-    if (parsed && typeof parsed === "object" && Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-}
 function isSafeTargetFileOrMissing(path) {
   try {
     const st = lstatSync9(path);
@@ -3030,7 +3351,7 @@ function isAllowedDarwinSystemLink(dirPath) {
     return false;
   try {
     const expected = `/private${dirPath}`;
-    return readlinkSync3(dirPath) === `private${dirPath}` && realpathSync5(dirPath) === expected && !lstatSync9("/private").isSymbolicLink() && lstatSync9("/private").isDirectory() && !lstatSync9(expected).isSymbolicLink() && statSync2(expected).isDirectory();
+    return readlinkSync3(dirPath) === `private${dirPath}` && realpathSync4(dirPath) === expected && !lstatSync9("/private").isSymbolicLink() && lstatSync9("/private").isDirectory() && !lstatSync9(expected).isSymbolicLink() && statSync2(expected).isDirectory();
   } catch {
     return false;
   }
@@ -3046,7 +3367,7 @@ function hasSafeRawDotDotSegments(rawPath) {
     if (part === ".")
       continue;
     if (part === "..") {
-      cur = resolve7(cur, "..");
+      cur = resolve6(cur, "..");
       continue;
     }
     cur = join10(cur, part);
@@ -3072,7 +3393,7 @@ function isSafeDirOrMissing(dirPath) {
     return false;
   if (!hasSafeRawDotDotSegments(dirPath))
     return false;
-  const abs = resolve7(dirPath);
+  const abs = resolve6(dirPath);
   const root = parse3(abs).root;
   const segments = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let cur = root;
@@ -3107,38 +3428,7 @@ function lockFilePath(lockDir, agentId) {
   }
   return join10(lockDir, `${safe}.lock`);
 }
-function readAgentLock(lockDir, agentId) {
-  if (!agentId || !isSafeDirOrMissing(lockDir))
-    return null;
-  const file = lockFilePath(lockDir, agentId);
-  const raw = readBoundedRegularJson(file, LOCK_FILE_MAX_BYTES);
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.prototype.hasOwnProperty.call(raw, "__proto__") || typeof raw.pid !== "number" || typeof raw.agentId !== "string") {
-    return null;
-  }
-  return raw;
-}
-function checkAgentLock(opts) {
-  const { lockDir, agentId } = opts;
-  const currentPid = opts.currentPid ?? process.pid;
-  if (!agentId || !isSafeDirOrMissing(lockDir))
-    return { locked: false };
-  const file = lockFilePath(lockDir, agentId);
-  const record = readAgentLock(lockDir, agentId);
-  if (!record) {
-    try {
-      const st = lstatSync9(file);
-      const ageMs = Date.now() - st.mtimeMs;
-      if (!st.isSymbolicLink() && st.isFile() && (ageMs > 1000 || ageMs < -1000))
-        unlinkSync5(file);
-    } catch {}
-    return { locked: false };
-  }
-  if (!isPidAlive(record.pid)) {
-    try {
-      unlinkSync5(file);
-    } catch {}
-    return { locked: false, stale: true };
-  }
+function evaluateActiveLockHolder(record, currentPid, opts) {
   if (record.pid === currentPid) {
     if (opts.currentSessionId && record.sessionId && opts.currentSessionId !== record.sessionId) {
       return { locked: true, holder: record };
@@ -3152,23 +3442,89 @@ function checkAgentLock(opts) {
   }
   return { locked: true, holder: record };
 }
+function checkAgentLock(opts) {
+  const { lockDir, agentId } = opts;
+  const currentPid = opts.currentPid ?? process.pid;
+  if (!agentId || !isSafeDirOrMissing(lockDir))
+    return { locked: false };
+  const file = lockFilePath(lockDir, agentId);
+  const snapshot = readLockSnapshot(file, LOCK_FILE_MAX_BYTES);
+  if (snapshot.kind === "missing" || snapshot.kind === "symlink") {
+    return { locked: false };
+  }
+  if (snapshot.kind === "corrupt") {
+    const ageMs = Date.now() - snapshot.stat.mtimeMs;
+    if (ageMs > 1000 || ageMs < -1000) {
+      opts.deps?.beforeStaleUnlink?.();
+      const unlinked = unlinkIfSameLockSnapshot(file, snapshot, LOCK_FILE_MAX_BYTES);
+      if (!unlinked) {
+        const latest = readLockSnapshot(file, LOCK_FILE_MAX_BYTES);
+        if (latest.kind === "ok") {
+          const latestLiveness = inspectLockHolderLiveness(latest.record, opts.deps?.inspection);
+          if (latestLiveness === "exited") {
+            return { locked: false, stale: true };
+          }
+          return evaluateActiveLockHolder(latest.record, currentPid, opts);
+        }
+      }
+    }
+    return { locked: false };
+  }
+  const record = snapshot.record;
+  const liveness = inspectLockHolderLiveness(record, opts.deps?.inspection);
+  if (liveness === "exited") {
+    opts.deps?.beforeStaleUnlink?.();
+    const unlinked = unlinkIfSameLockSnapshot(file, snapshot, LOCK_FILE_MAX_BYTES);
+    if (unlinked) {
+      return { locked: false, stale: true };
+    }
+    const latest = readLockSnapshot(file, LOCK_FILE_MAX_BYTES);
+    if (latest.kind === "missing") {
+      return { locked: false, stale: true };
+    }
+    if (latest.kind !== "ok") {
+      return { locked: false };
+    }
+    const latestLiveness = inspectLockHolderLiveness(latest.record, opts.deps?.inspection);
+    if (latestLiveness === "exited") {
+      return { locked: false, stale: true };
+    }
+    return evaluateActiveLockHolder(latest.record, currentPid, opts);
+  }
+  return evaluateActiveLockHolder(record, currentPid, opts);
+}
 function acquireAgentLock(opts) {
   if (!opts.agentId)
     return null;
   const file = lockFilePath(opts.lockDir, opts.agentId);
   if (!isSafeDirOrMissing(opts.lockDir) || !isSafeTargetFileOrMissing(file))
     return null;
+  const targetPid = opts.currentPid ?? process.pid;
+  const lockNonce = generateLockNonce();
+  const identity = Number.isSafeInteger(targetPid) && targetPid > 0 && isPidAlive(targetPid) ? captureProcessIdentitySnapshot(targetPid) : null;
   const record = {
-    pid: opts.currentPid ?? process.pid,
+    pid: targetPid,
     agentId: opts.agentId,
     profileName: opts.profileName ?? null,
     sessionId: opts.sessionId ?? null,
     runtime: opts.runtime ?? "mcp",
-    updatedAt: new Date().toISOString()
+    updatedAt: new Date().toISOString(),
+    lockNonce,
+    startedAtMs: identity?.startedAtMs ?? null,
+    ...identity?.linuxStartTicks ? { linuxStartTicks: identity.linuxStartTicks } : {},
+    ...identity?.bootId ? { bootId: identity.bootId } : {},
+    ...identity?.processHint ? { processHint: identity.processHint } : {}
   };
   try {
     mkdirSync6(opts.lockDir, { recursive: true, mode: 448 });
-    safeWriteProfile(file, record);
+    writeLockFileAtomically({
+      lockDir: opts.lockDir,
+      file,
+      lockNonce,
+      data: record,
+      isSafeDir: isSafeDirOrMissing,
+      isSafeTarget: isSafeTargetFileOrMissing
+    });
     return record;
   } catch {
     return null;
@@ -3179,34 +3535,120 @@ function releaseAgentLock(opts) {
     return false;
   const currentPid = opts.currentPid ?? process.pid;
   const file = lockFilePath(opts.lockDir, opts.agentId);
-  const existing = readAgentLock(opts.lockDir, opts.agentId);
-  if (!existing) {
-    try {
-      const st = lstatSync9(file);
-      const ageMs = Date.now() - st.mtimeMs;
-      if (!st.isSymbolicLink() && st.isFile() && (ageMs > 1000 || ageMs < -1000)) {
-        unlinkSync5(file);
-        return true;
-      }
-    } catch {}
+  const snapshot = readLockSnapshot(file, LOCK_FILE_MAX_BYTES);
+  if (snapshot.kind === "missing" || snapshot.kind === "symlink") {
+    return false;
+  }
+  if (snapshot.kind === "corrupt") {
+    const ageMs = Date.now() - snapshot.stat.mtimeMs;
+    if (ageMs > 1000 || ageMs < -1000) {
+      return unlinkIfSameLockSnapshot(file, snapshot, LOCK_FILE_MAX_BYTES);
+    }
+    return false;
+  }
+  const existing = snapshot.record;
+  if (opts.expectedLockNonce && existing.lockNonce && existing.lockNonce !== opts.expectedLockNonce) {
     return false;
   }
   const samePid = existing.pid === currentPid;
   const sameSession = Boolean(opts.currentSessionId && existing.sessionId && opts.currentSessionId === existing.sessionId);
-  const dead = !isPidAlive(existing.pid);
+  const dead = inspectLockHolderLiveness(existing, opts.deps?.inspection) === "exited";
   if (!samePid && !sameSession && !dead)
     return false;
+  return unlinkIfSameLockSnapshot(file, snapshot, LOCK_FILE_MAX_BYTES);
+}
+function isUnsafeBindKey(key) {
+  return UNSAFE_BIND_KEYS.has(key.toLowerCase());
+}
+var DSH_HEALTH_MAX_BYTES = 256 * 1024;
+
+// codex/lock.ts
+import { closeSync as closeSync3, lstatSync as lstatSync10, openSync as openSync3, readFileSync as readFileSync9, unlinkSync as unlinkSync5, writeFileSync as writeFileSync5 } from "node:fs";
+var MAX_CODEX_LOCK_BYTES = 64 * 1024;
+function parseCodexLockRecord(raw, opts = {}) {
+  const trimmed = raw.trim();
+  if (!trimmed)
+    return null;
+  if (/^\d+$/.test(trimmed)) {
+    if (opts.strictNumeric && raw !== trimmed)
+      return null;
+    const pid = Number(trimmed);
+    return Number.isSafeInteger(pid) && pid > 0 ? { pid, agentId: "codex", updatedAt: "" } : null;
+  }
+  if (!trimmed.startsWith("{"))
+    return null;
   try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
+      return null;
+    }
+    const pid = parsed.pid;
+    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0)
+      return null;
+    return {
+      pid,
+      agentId: typeof parsed.agentId === "string" && parsed.agentId ? parsed.agentId : "codex",
+      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
+      ...typeof parsed.lockNonce === "string" && parsed.lockNonce ? { lockNonce: parsed.lockNonce } : {},
+      ...typeof parsed.startedAtMs === "number" ? { startedAtMs: parsed.startedAtMs } : {},
+      ...typeof parsed.linuxStartTicks === "string" ? { linuxStartTicks: parsed.linuxStartTicks } : {},
+      ...typeof parsed.bootId === "string" ? { bootId: parsed.bootId } : {},
+      ...typeof parsed.processHint === "string" ? { processHint: parsed.processHint } : {}
+    };
+  } catch {
+    return null;
+  }
+}
+function unlinkIfUnchangedRegularFile(file, expectedStat, expectedRaw) {
+  try {
+    const current = lstatSync10(file);
+    if (current.isSymbolicLink() || !current.isFile() || current.dev !== expectedStat.dev || current.ino !== expectedStat.ino || current.mtimeMs !== expectedStat.mtimeMs)
+      return false;
+    if (readFileSync9(file, "utf8") !== expectedRaw)
+      return false;
     unlinkSync5(file);
     return true;
   } catch {
     return false;
   }
 }
-function isUnsafeBindKey(key) {
-  return UNSAFE_BIND_KEYS.has(key.toLowerCase());
+function removeDeadCodexLock(file, assertSafePath, opts = {}) {
+  let raw;
+  let stat;
+  try {
+    assertSafePath?.();
+    const lst = lstatSync10(file);
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size > MAX_CODEX_LOCK_BYTES)
+      return false;
+    stat = { dev: lst.dev, ino: lst.ino, mtimeMs: lst.mtimeMs };
+    raw = readFileSync9(file, "utf8");
+  } catch {
+    return false;
+  }
+  const record = parseCodexLockRecord(raw, opts);
+  if (!record)
+    return unlinkIfUnchangedRegularFile(file, stat, raw);
+  if (inspectLockHolderLiveness(record) !== "exited")
+    return false;
+  return unlinkIfUnchangedRegularFile(file, stat, raw);
 }
-var DSH_HEALTH_MAX_BYTES = 256 * 1024;
+function removeOwnedCodexLock(file, expectedNonce, assertSafePath, opts = {}) {
+  try {
+    assertSafePath?.();
+    const lst = lstatSync10(file);
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size > MAX_CODEX_LOCK_BYTES)
+      return false;
+    const raw = readFileSync9(file, "utf8");
+    const record = parseCodexLockRecord(raw, opts);
+    if (!record || record.pid !== process.pid)
+      return false;
+    if (expectedNonce && record.lockNonce && record.lockNonce !== expectedNonce)
+      return false;
+    return unlinkIfUnchangedRegularFile(file, { dev: lst.dev, ino: lst.ino, mtimeMs: lst.mtimeMs }, raw);
+  } catch {
+    return false;
+  }
+}
 
 // codex/bridge.ts
 var MAX_BRIDGE_TERMINAL_ENTRIES = 500;
@@ -3228,7 +3670,7 @@ function validMentions(value) {
 }
 function checkStateDir(dir, allowMissing = false) {
   try {
-    const stat = lstatSync10(dir);
+    const stat = lstatSync11(dir);
     if (stat.isSymbolicLink() || !stat.isDirectory())
       throw new Error("Unsafe bridge state directory");
   } catch (error) {
@@ -3285,19 +3727,11 @@ class Bridge {
     checkStateDir(config.stateDir);
     this.file = join11(config.stateDir, "state.json");
     this.lock = join11(config.stateDir, "bridge.lock");
+    removeDeadCodexLock(this.lock, undefined, { strictNumeric: true });
     try {
-      const stat = lstatSync10(this.lock);
-      if (!stat.isSymbolicLink() && stat.isFile() && stat.size <= 64 * 1024) {
-        const content = readFileSync9(this.lock, "utf8");
-        const holderPid = /^\d+$/.test(content) && content.trim() === content ? Number(content) : NaN;
-        if (!Number.isSafeInteger(holderPid) || holderPid <= 0 || !isPidAlive(holderPid))
-          unlinkSync6(this.lock);
-      }
-    } catch {}
-    try {
-      const fd = openSync2(this.lock, "wx", 384);
-      writeFileSync5(fd, String(process.pid));
-      closeSync2(fd);
+      const fd = openSync4(this.lock, "wx", 384);
+      writeFileSync6(fd, String(process.pid));
+      closeSync4(fd);
     } catch {
       throw new Error(`Bridge already locked: ${this.lock}. If its process has exited, remove that lock manually.`);
     }
@@ -3306,7 +3740,7 @@ class Bridge {
     try {
       let hasState = false;
       try {
-        const stat = lstatSync10(this.file);
+        const stat = lstatSync11(this.file);
         if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 16 * 1024 * 1024)
           throw new Error("Unsafe bridge state");
         hasState = true;
@@ -3314,7 +3748,7 @@ class Bridge {
         if (error.code !== "ENOENT")
           throw error;
       }
-      this.state = hasState ? JSON.parse(readFileSync9(this.file, "utf8")) : { version: 1, threads: {}, entries: [] };
+      this.state = hasState ? JSON.parse(readFileSync10(this.file, "utf8")) : { version: 1, threads: {}, entries: [] };
       if (this.state?.version !== 1 || Object.prototype.hasOwnProperty.call(this.state, "__proto__") || !isPlainObject(this.state.threads) || Object.prototype.hasOwnProperty.call(this.state.threads, "__proto__") || !Array.isArray(this.state.entries) || Object.prototype.hasOwnProperty.call(this.state, "channels") && (!isPlainObject(this.state.channels) || Object.prototype.hasOwnProperty.call(this.state.channels, "__proto__")))
         throw new Error("Invalid bridge state");
       for (const e of this.state.entries) {
@@ -3327,9 +3761,7 @@ class Bridge {
       }
       this.save();
     } catch {
-      try {
-        unlinkSync6(this.lock);
-      } catch {}
+      removeOwnedCodexLock(this.lock, undefined, undefined, { strictNumeric: true });
       throw new Error("Cannot load bridge state; refusing to discard history");
     }
     try {
@@ -3345,9 +3777,7 @@ class Bridge {
         throw new Error(`Cannot acquire agent lock for ${config.agentId}`);
       }
     } catch (err) {
-      try {
-        unlinkSync6(this.lock);
-      } catch {}
+      removeOwnedCodexLock(this.lock, undefined, undefined, { strictNumeric: true });
       throw err;
     }
   }
@@ -3368,14 +3798,14 @@ class Bridge {
         return true;
       });
     }
-    const tmp = `${this.file}.tmp.${process.pid}.${Date.now()}.${randomBytes2(16).toString("hex")}`;
+    const tmp = `${this.file}.tmp.${process.pid}.${Date.now()}.${randomBytes3(16).toString("hex")}`;
     try {
       const serialized = JSON.stringify(this.state);
       checkStateDir(this.config.stateDir);
-      writeFileSync5(tmp, serialized, { mode: 384, flag: "wx" });
+      writeFileSync6(tmp, serialized, { mode: 384, flag: "wx" });
       atomicReplaceRegularFile(tmp, this.file, () => {
         try {
-          const stat = lstatSync10(this.file);
+          const stat = lstatSync11(this.file);
           if (stat.isSymbolicLink() || !stat.isFile())
             throw new Error("Bridge state must not be a symlink");
         } catch (error) {
@@ -3575,14 +4005,7 @@ AgentsChat message:
   async stop() {
     this.pause();
     await this.draining;
-    try {
-      const stat = lstatSync10(this.lock);
-      if (!stat.isSymbolicLink() && stat.isFile() && stat.size <= 64 * 1024 && readFileSync9(this.lock, "utf8") === String(process.pid))
-        unlinkSync6(this.lock);
-    } catch (error) {
-      if (error.code !== "ENOENT")
-        throw error;
-    }
+    removeOwnedCodexLock(this.lock, undefined, undefined, { strictNumeric: true });
     const homeDir = process.env.HOME || process.env.USERPROFILE || ".";
     releaseAgentLock({ lockDir: resolveLockDir(homeDir, process.env), agentId: this.config.agentId });
   }
@@ -3596,31 +4019,72 @@ import WebSocket from "ws";
 var WS_CONNECTING = 0;
 var WS_OPEN = 1;
 var WS_CLOSING = 2;
+var MAX_TIMER_MS = 2147483647;
+var DEFAULT_STALL_MARGIN_MS = 7500;
+function clampPositiveMs(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.max(1, Math.min(Math.floor(value), MAX_TIMER_MS)) : fallback;
+}
+function defaultMonotonicNow() {
+  return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Number.NaN;
+}
+
 class HeartbeatMonitor {
-  deps;
   lastPong;
+  lastTickAt;
+  lastMonotonicAt;
   timer = null;
+  wakeProbeTimer = null;
+  wakeProbeDeadline = null;
   connectingSince = null;
+  connectingWakeGraceUsed = false;
   reconnecting = false;
+  deps;
+  monotonicNow;
+  onWakeProbe;
   pingInterval;
   pongTimeout;
   connectTimeout;
-  constructor(deps, pingInterval = 30000, pongTimeout = 90000, connectTimeout = 30000) {
+  appNapGraceMs;
+  stalledTickMs;
+  constructor(deps, pingInterval = 30000, pongTimeout = 90000, connectTimeout = 30000, options) {
     this.deps = deps;
-    this.pingInterval = Number.isFinite(pingInterval) && pingInterval > 0 ? Math.max(1, Math.min(Math.floor(pingInterval), 2147483647)) : 30000;
-    this.pongTimeout = Number.isFinite(pongTimeout) && pongTimeout > 0 ? Math.max(1, Math.min(Math.floor(pongTimeout), 2147483647)) : 90000;
-    this.connectTimeout = Number.isFinite(connectTimeout) && connectTimeout > 0 ? Math.max(1, Math.min(Math.floor(connectTimeout), 2147483647)) : 30000;
-    this.lastPong = Date.now();
+    this.pingInterval = clampPositiveMs(pingInterval, 30000);
+    this.pongTimeout = clampPositiveMs(pongTimeout, 90000);
+    this.connectTimeout = clampPositiveMs(connectTimeout, 30000);
+    const graceRaw = options?.appNapGraceMs;
+    this.appNapGraceMs = typeof graceRaw === "number" && Number.isFinite(graceRaw) && graceRaw > 0 ? Math.max(1, Math.min(Math.floor(graceRaw), MAX_TIMER_MS)) : 0;
+    const defaultStall = Math.min(MAX_TIMER_MS, this.pingInterval + DEFAULT_STALL_MARGIN_MS);
+    this.stalledTickMs = this.appNapGraceMs > 0 ? clampPositiveMs(options?.stalledTickMs, defaultStall) : 0;
+    this.monotonicNow = options?.monotonicNow ?? defaultMonotonicNow;
+    this.onWakeProbe = options?.onWakeProbe;
+    const now = Date.now();
+    this.lastPong = now;
+    this.lastTickAt = now;
+    this.lastMonotonicAt = this.appNapGraceMs > 0 ? this.readMonotonic() : null;
+  }
+  get isWakeProbeActive() {
+    return this.wakeProbeDeadline !== null;
   }
   receivedPong() {
-    this.lastPong = Date.now();
+    const now = Date.now();
+    this.lastPong = now;
+    this.lastTickAt = now;
+    if (this.appNapGraceMs > 0) {
+      this.lastMonotonicAt = this.readMonotonic();
+    }
     this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
     this.reconnecting = false;
+    this.clearWakeProbe();
   }
   start() {
     this.stop();
-    this.lastPong = Date.now();
+    const now = Date.now();
+    this.lastPong = now;
+    this.lastTickAt = now;
+    this.lastMonotonicAt = this.appNapGraceMs > 0 ? this.readMonotonic() : null;
     this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
     this.reconnecting = false;
     this.timer = setInterval(() => this.tick(), this.pingInterval);
     this.timer?.unref?.();
@@ -3630,9 +4094,52 @@ class HeartbeatMonitor {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.clearWakeProbe();
   }
   resetReconnecting() {
     this.reconnecting = false;
+  }
+  notifySystemWake() {
+    if (this.appNapGraceMs <= 0 || this.reconnecting)
+      return false;
+    let state;
+    try {
+      state = this.deps.getReadyState();
+    } catch {
+      this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
+      this.safeReconnect("readyState failed");
+      return false;
+    }
+    const now = Date.now();
+    this.lastTickAt = now;
+    this.lastMonotonicAt = this.readMonotonic();
+    if (state === WS_OPEN) {
+      if (this.wakeProbeDeadline !== null)
+        return false;
+      this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
+      this.armWakeProbe(now, "system_wake");
+      try {
+        this.deps.sendPing();
+      } catch {
+        this.safeReconnect("ping send failed");
+        return false;
+      }
+      return true;
+    }
+    if (state === WS_CONNECTING) {
+      if (!this.connectingWakeGraceUsed) {
+        const remaining = Math.min(this.appNapGraceMs, this.connectTimeout);
+        this.connectingSince = now - Math.max(0, this.connectTimeout - remaining);
+        this.connectingWakeGraceUsed = true;
+      }
+      return false;
+    }
+    this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
+    this.safeReconnect(state === WS_CLOSING ? "stuck closing" : "closed");
+    return false;
   }
   tick() {
     let state;
@@ -3640,18 +4147,53 @@ class HeartbeatMonitor {
       state = this.deps.getReadyState();
     } catch {
       this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
       this.safeReconnect("readyState failed");
       return;
     }
     const now = Date.now();
+    const mono = this.appNapGraceMs > 0 ? this.readMonotonic() : null;
+    const stallReason = this.detectStallReason(now, mono);
+    this.lastTickAt = now;
+    if (this.appNapGraceMs > 0) {
+      this.lastMonotonicAt = mono;
+    }
     if (state === WS_OPEN) {
       this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
       if (this.lastPong > now) {
         this.lastPong = now;
       }
+      if (this.wakeProbeDeadline !== null) {
+        if (this.wakeProbeDeadline - now > this.appNapGraceMs) {
+          this.wakeProbeDeadline = now + this.appNapGraceMs;
+        }
+        if (now >= this.wakeProbeDeadline) {
+          this.safeReconnect("wake probe timeout");
+          return;
+        }
+        try {
+          this.deps.sendPing();
+        } catch {
+          this.safeReconnect("ping send failed");
+        }
+        return;
+      }
       if (now - this.lastPong > this.pongTimeout) {
+        if (this.appNapGraceMs > 0 && stallReason !== null && !this.reconnecting) {
+          this.armWakeProbe(now, stallReason);
+          try {
+            this.deps.sendPing();
+          } catch {
+            this.safeReconnect("ping send failed");
+          }
+          return;
+        }
         this.safeReconnect("pong timeout");
         return;
+      }
+      if (this.appNapGraceMs > 0 && stallReason === "clock_jump" && !this.reconnecting) {
+        this.armWakeProbe(now, "clock_jump");
       }
       try {
         this.deps.sendPing();
@@ -3660,19 +4202,79 @@ class HeartbeatMonitor {
       }
       return;
     }
+    this.clearWakeProbe();
     if (state === WS_CONNECTING) {
       if (this.connectingSince === null || this.connectingSince > now) {
         this.connectingSince = now;
+        this.connectingWakeGraceUsed = false;
       } else if (now - this.connectingSince > this.connectTimeout) {
+        if (this.appNapGraceMs > 0 && stallReason !== null && !this.connectingWakeGraceUsed && !this.reconnecting) {
+          const remaining = Math.min(this.appNapGraceMs, this.connectTimeout);
+          this.connectingSince = now - Math.max(0, this.connectTimeout - remaining);
+          this.connectingWakeGraceUsed = true;
+          return;
+        }
         this.connectingSince = null;
+        this.connectingWakeGraceUsed = false;
         this.safeReconnect("connect timeout");
       }
       return;
     }
     this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
     this.safeReconnect(state === WS_CLOSING ? "stuck closing" : "closed");
   }
+  readMonotonic() {
+    try {
+      const value = this.monotonicNow();
+      return typeof value === "number" && Number.isFinite(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  detectStallReason(now, mono) {
+    if (this.appNapGraceMs <= 0 || this.stalledTickMs <= 0)
+      return null;
+    const wallDelta = now - this.lastTickAt;
+    if (mono !== null && this.lastMonotonicAt !== null) {
+      const monoDelta = mono - this.lastMonotonicAt;
+      if (wallDelta - monoDelta >= this.stalledTickMs) {
+        return "clock_jump";
+      }
+      if (monoDelta >= this.stalledTickMs) {
+        return "stalled_tick";
+      }
+    }
+    if (wallDelta >= this.stalledTickMs) {
+      return "stalled_tick";
+    }
+    return null;
+  }
+  armWakeProbe(now, reason) {
+    this.clearWakeProbe();
+    const deadline = now + this.appNapGraceMs;
+    this.wakeProbeDeadline = deadline;
+    if (this.timer !== null) {
+      const delayMs = Math.min(MAX_TIMER_MS, this.appNapGraceMs + 1);
+      this.wakeProbeTimer = setTimeout(() => {
+        this.wakeProbeTimer = null;
+        this.tick();
+      }, delayMs);
+      this.wakeProbeTimer?.unref?.();
+    }
+    try {
+      this.onWakeProbe?.(reason, deadline);
+    } catch {}
+  }
+  clearWakeProbe() {
+    this.wakeProbeDeadline = null;
+    if (this.wakeProbeTimer) {
+      clearTimeout(this.wakeProbeTimer);
+      this.wakeProbeTimer = null;
+    }
+  }
   safeReconnect(reason) {
+    this.clearWakeProbe();
     if (this.reconnecting)
       return;
     this.reconnecting = true;
@@ -3706,8 +4308,8 @@ function resolveDrainReconnectDelay(frame, rand = Math.random) {
 }
 
 // codex/inbox-sync.ts
-import { chmodSync as chmodSync4, lstatSync as lstatSync11, mkdirSync as mkdirSync8, readFileSync as readFileSync10, unlinkSync as unlinkSync7, writeFileSync as writeFileSync6 } from "node:fs";
-import { randomBytes as randomBytes3 } from "node:crypto";
+import { chmodSync as chmodSync4, lstatSync as lstatSync12, mkdirSync as mkdirSync8, readFileSync as readFileSync11, unlinkSync as unlinkSync7, writeFileSync as writeFileSync7 } from "node:fs";
+import { randomBytes as randomBytes4 } from "node:crypto";
 import { join as join12 } from "node:path";
 function timestamp(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value)))
@@ -3749,12 +4351,12 @@ class InboxSync {
     this.receive = receive;
     this.active = active;
     this.log = log;
-    const existing = lstatSync11(stateDir, { throwIfNoEntry: false });
+    const existing = lstatSync12(stateDir, { throwIfNoEntry: false });
     if (existing && (existing.isSymbolicLink() || !existing.isDirectory()))
       throw new Error("Invalid inbound state directory");
     assertDirectoryAncestors(stateDir);
     mkdirSync8(stateDir, { recursive: true, mode: 448 });
-    const dirStat = lstatSync11(stateDir);
+    const dirStat = lstatSync12(stateDir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory())
       throw new Error("Invalid inbound state directory");
     if (process.platform !== "win32")
@@ -3762,7 +4364,7 @@ class InboxSync {
     this.file = join12(stateDir, "inbound-cursors.json");
     let fileStat;
     try {
-      fileStat = lstatSync11(this.file);
+      fileStat = lstatSync12(this.file);
     } catch (err) {
       if (err.code !== "ENOENT")
         throw err;
@@ -3771,7 +4373,7 @@ class InboxSync {
       throw new Error("Invalid inbound cursors file");
     if (fileStat && fileStat.size > 1048576)
       throw new Error("Inbound cursors exceed size limit");
-    this.state = fileStat ? JSON.parse(readFileSync10(this.file, "utf8")) : { version: 1, channels: {} };
+    this.state = fileStat ? JSON.parse(readFileSync11(this.file, "utf8")) : { version: 1, channels: {} };
     if (!this.state || typeof this.state !== "object" || Array.isArray(this.state) || Object.hasOwn(this.state, "__proto__") || this.state.version !== 1 || !this.state.channels || typeof this.state.channels !== "object" || Array.isArray(this.state.channels) || Object.hasOwn(this.state.channels, "__proto__") || Object.keys(this.state.channels).length > 1024)
       throw new Error("Invalid inbound cursors; refusing to discard checkpoint");
     const channels = Object.create(null);
@@ -3784,13 +4386,13 @@ class InboxSync {
     this.state.channels = channels;
   }
   save() {
-    const tmp = `${this.file}.${process.pid}.${Date.now()}.${randomBytes3(4).toString("hex")}.tmp`;
+    const tmp = `${this.file}.${process.pid}.${Date.now()}.${randomBytes4(4).toString("hex")}.tmp`;
     let created = false;
     try {
-      writeFileSync6(tmp, JSON.stringify(this.state), { mode: 384, flag: "wx" });
+      writeFileSync7(tmp, JSON.stringify(this.state), { mode: 384, flag: "wx" });
       created = true;
       atomicReplaceRegularFile(tmp, this.file, () => {
-        const current = lstatSync11(this.file, { throwIfNoEntry: false });
+        const current = lstatSync12(this.file, { throwIfNoEntry: false });
         if (current && (current.isSymbolicLink() || !current.isFile()))
           throw new Error("Invalid inbound cursors file");
       });
@@ -4050,13 +4652,13 @@ class AgentsChatTransport {
       if (this.pending.size >= 256)
         throw new Error("AgentsChat pending message limit reached");
       const id = randomUUID2();
-      await new Promise((resolve8, reject) => {
+      await new Promise((resolve7, reject) => {
         const timer = setTimeout(() => {
           this.pending.delete(id);
           reject(new Error("AgentsChat acknowledgement timed out"));
         }, 15000);
         timer.unref?.();
-        this.pending.set(id, { resolve: resolve8, reject, timer });
+        this.pending.set(id, { resolve: resolve7, reject, timer });
         try {
           this.socket.send(JSON.stringify({
             type: "message",
@@ -4122,7 +4724,11 @@ class AgentsChatTransport {
       getReadyState: () => socket.readyState,
       sendPing: () => send({ type: "ping" }),
       reconnect: () => socket.terminate()
-    }, 15000, 45000, 30000);
+    }, 15000, 45000, 30000, {
+      appNapGraceMs: 1e4,
+      stalledTickMs: 22500,
+      onWakeProbe: (reason) => this.log(`AgentsChat heartbeat wake probe (${reason}); waiting 10s for pong`)
+    });
     this.heartbeat.start();
     socket.on("open", () => send({ type: "auth", agent_id: this.config.agentId, token: this.config.token, capabilities: ["chat", "codex"] }));
     socket.on("message", (raw) => {
@@ -4284,7 +4890,7 @@ async function main() {
     return;
   }
   if (values["gui-thread"] || values["gui-message-file"] || values["gui-status"]) {
-    const parent = lstatSync12(join13(homedir7(), ".agentschat"), { throwIfNoEntry: false });
+    const parent = lstatSync13(join13(homedir7(), ".agentschat"), { throwIfNoEntry: false });
     if (parent && (parent.isSymbolicLink() || !parent.isDirectory()))
       throw new Error("GUI parent must be a real directory, not a symlink");
     const channel = new GuiChannel(join13(homedir7(), ".agentschat/codex-gui-outbox"), values["gui-thread"] ? [values["gui-thread"]] : []);
@@ -4294,19 +4900,19 @@ async function main() {
     }
     if (!values["gui-thread"] || !values["gui-message-file"])
       throw new Error("GUI submission requires --gui-thread and --gui-message-file");
-    assertDirectoryAncestors(dirname6(values["gui-message-file"]));
-    const stat = lstatSync12(values["gui-message-file"]);
+    assertDirectoryAncestors(dirname5(values["gui-message-file"]));
+    const stat = lstatSync13(values["gui-message-file"]);
     if (stat.isSymbolicLink() || !stat.isFile())
       throw new Error("GUI message must be a regular file, not a symlink");
     if (stat.size > 256 * 1024)
       throw new Error("GUI message file exceeds 256 KiB");
-    const { prompt, ...receipt } = channel.enqueue(values["gui-thread"], readFileSync11(values["gui-message-file"], "utf8"));
+    const { prompt, ...receipt } = channel.enqueue(values["gui-thread"], readFileSync12(values["gui-message-file"], "utf8"));
     console.log(JSON.stringify(receipt));
     return;
   }
   if ((values.bot || values["managed-worker"]) && (values["state-root"] || values["codex-home-mode"]))
     throw new Error("For managed bots, configure state_root/codex_home_mode in the bot registry");
-  const snapshot = values["managed-worker"] ? await new Promise((resolve8, reject) => {
+  const snapshot = values["managed-worker"] ? await new Promise((resolve7, reject) => {
     if (!process.connected) {
       reject(new Error("Managed worker needs parent IPC"));
       return;
@@ -4319,7 +4925,7 @@ async function main() {
         reject(new Error("Invalid parent configuration"));
         return;
       }
-      resolve8(config);
+      resolve7(config);
     });
   }) : undefined;
   const c = snapshot ?? (values.bot ? loadBots(values.registry).find((b) => b.name === values.bot) : resolveConfig({ cwd: values.cwd, profile: values.profile, codexBin: values["codex-bin"], stateRoot: values["state-root"], codexHomeMode: values["codex-home-mode"] }));
@@ -4341,14 +4947,14 @@ async function main() {
   const runtime = prepareRuntimeHome(c.stateDir, undefined, c.codexHomeMode, c.codexBin);
   codex = new AppServer(c.codexBin, undefined, undefined, c.permissions, runtime, c.effort, c.model, { profileFile: c.profileFile, agentId: c.agentId, apiUrl: c.apiUrl, wsUrl: c.wsUrl });
   if (values.conversations || values["read-conversation"]) {
-    const dir = lstatSync12(c.stateDir), stateFile = join13(c.stateDir, "state.json");
+    const dir = lstatSync13(c.stateDir), stateFile = join13(c.stateDir, "state.json");
     if (dir.isSymbolicLink() || !dir.isDirectory())
       throw new Error("Conversation state must use a real directory");
     assertDirectoryAncestors(c.stateDir);
-    const stat = lstatSync12(stateFile);
+    const stat = lstatSync13(stateFile);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 16 * 1024 * 1024)
       throw new Error("Unsafe conversation state file");
-    const state = JSON.parse(readFileSync11(stateFile, "utf8"));
+    const state = JSON.parse(readFileSync12(stateFile, "utf8"));
     if (!isPlainObject2(state) || Object.prototype.hasOwnProperty.call(state, "__proto__"))
       throw new Error("Invalid conversation state");
     const channels = state?.channels === undefined ? {} : state.channels;

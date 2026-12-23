@@ -20,6 +20,13 @@ import { toWireEvent, serverLoopTick, matchesLiveLoop, type AgentsChatMessage } 
 import { redactSecrets } from "../src/redact.ts";
 import { MessageDedup } from "../src/dedup.ts";
 import { IdentityTable, routeInboundTargets, hermesSourceProfile, type Identity } from "./identities.ts";
+import {
+  DeliveryLedger,
+  HelloFenceTracker,
+  generateDeliveryId,
+  type DeliveryLedgerStats,
+} from "./delivery-ledger.ts";
+import { RelayBackpressureFuse } from "./ws-backpressure.ts";
 
 const CONNECTOR_LOG_CTRL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g;
 
@@ -102,6 +109,8 @@ export interface ConnectorHandle {
    * Used when RELAY_IDENTITIES is reloaded without restarting the process.
    */
   reloadIdentities(identities: Identity[]): void;
+  /** Read-only snapshot of two-phase delivery ledger counters (dispatched/received/done). */
+  getDeliveryStats(): DeliveryLedgerStats;
 }
 
 /** A connected gateway socket and the set of identities it has hello'd (fronts). */
@@ -112,6 +121,10 @@ interface GatewayConn {
   legacyAlias?: string;
   /** botIds this socket has declared via hello. */
   fronted: Set<string>;
+  /** Monotonic `helloRev` issued to each fronted botId on this socket. */
+  frontedRevs: Map<string, number>;
+  /** botIds on this socket that opted into strict connection-level `helloRev` fencing. */
+  fencedBots: Set<string>;
 }
 
 export function startConnector(config: ConnectorConfig): ConnectorHandle {
@@ -147,10 +160,24 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
   // identity in that channel. Drives the getChannelContext `sinceTs` window.
   const lastAddressed = new Map<string, string>();
   const delivered = new MessageDedup();
+  const helloFences = new HelloFenceTracker();
+  const deliveryLedger = new DeliveryLedger();
+  const backpressure = new RelayBackpressureFuse({
+    onWedgedClose: (bytes, reason) =>
+      log(`[connector] closing wedged gateway link (4429, buffered=${bytes}B, reason=${reason})`),
+  });
   const inboundQueues = new Map<string, Promise<void>>();
   const http: HttpServer = createServer((_req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: true, service: "agentschat-connector", contract_version: 1, identities: table.size }));
+    res.end(
+      JSON.stringify({
+        ok: true,
+        service: "agentschat-connector",
+        contract_version: 1,
+        identities: table.size,
+        deliveries: deliveryLedger.getStats(),
+      }),
+    );
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
@@ -187,7 +214,14 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
   });
 
   function onConnection(ws: WebSocket, gatewayId: string, secret: string) {
-    const conn: GatewayConn = { ws, gatewayId, secret, fronted: new Set() };
+    const conn: GatewayConn = {
+      ws,
+      gatewayId,
+      secret,
+      fronted: new Set(),
+      frontedRevs: new Map(),
+      fencedBots: new Set(),
+    };
     sockets.add(conn);
     log(`[connector] gateway connected: ${safeLabel(gatewayId)} (${sockets.size} total)`);
 
@@ -230,6 +264,8 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
       if (reason) {
         log(`[connector] hello rejected ${labels} reason=${reason}`);
         conn.fronted.clear();
+        conn.frontedRevs.clear();
+        conn.fencedBots.clear();
         send(conn.ws, { type: "error", error: `hello rejected: ${reason}` });
         // Upgrade credentials were accepted; this hello does not match the
         // configured identity/protocol. Fail closed, but allow configuration repair
@@ -238,10 +274,28 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
         conn.ws.close(1002, `hello rejected: ${reason}`);
         return;
       }
+      const helloRev = helloFences.issueHelloRev(identity!.botId);
       conn.fronted.add(identity!.botId);
+      conn.frontedRevs.set(identity!.botId, helloRev);
+      if (frame.fenced === true) conn.fencedBots.add(identity!.botId);
       if (legacy) conn.legacyAlias = botId;
-      log(`[connector] hello accepted ${labels}`);
-      send(conn.ws, { type: "descriptor", descriptor: { ...descriptor, platform: "agentschat" } });
+      log(`[connector] hello accepted ${labels} helloRev=${helloRev}`);
+      const descriptorFrame: Record<string, unknown> = {
+        type: "descriptor",
+        descriptor: { ...descriptor, platform: "agentschat" },
+        helloRev,
+      };
+      if (frame.reconcile === true) {
+        descriptorFrame.unsettled = deliveryLedger.listUnsettled(identity!.botId, {
+          beforeHelloRev: helloRev,
+        });
+      }
+      send(conn.ws, descriptorFrame);
+      return;
+    }
+    if (t === "delivery_ack") {
+      const result = handleDeliveryAck(conn, frame);
+      send(conn.ws, { type: "delivery_ack_result", ...result });
       return;
     }
     if (t === "outbound") {
@@ -262,10 +316,7 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
     // Unknown / ignored frame types (interrupt, etc.) — additive contract, ignore.
   }
 
-  async function handleOutbound(conn: GatewayConn, frame: any): Promise<any> {
-    const action = frame?.action ?? {};
-    const op = action?.op;
-    const chatId = action?.chat_id ?? "";
+  function resolveAuthorizedConnIdentity(conn: GatewayConn, frame: any): { identity: Identity | null; requested: string | null } {
     const firstFronted = conn.fronted.size === 1 ? [...conn.fronted][0] : undefined;
     let requested = frame.botId === undefined ? firstFronted ?? null
       : typeof frame.botId === "string" && frame.botId ? frame.botId : null;
@@ -273,10 +324,50 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
     let identity = requested && conn.fronted.has(requested) ? table.forBot(requested) : null;
     if (identity && ((!legacy && (identity.gatewayId !== conn.gatewayId || !safeSecretEqual(identity.secret, conn.secret))) ||
         (frame.platform !== undefined && frame.platform !== "agentschat"))) identity = null;
+    return { identity, requested };
+  }
+
+  function handleDeliveryAck(conn: GatewayConn, frame: any) {
+    const { identity, requested } = resolveAuthorizedConnIdentity(conn, frame);
+    if (!identity) {
+      const safeReq = sanitizeConnectorLogField(requested ?? "?", 128);
+      return {
+        accepted: false,
+        deliveryId: typeof frame?.deliveryId === "string" ? frame.deliveryId.slice(0, 256) : "",
+        code: "unauthorized_identity",
+        error: `no usable identity for delivery_ack (botId=${safeReq})`,
+      };
+    }
+    return deliveryLedger.acknowledge({
+      deliveryId: frame?.deliveryId,
+      botId: identity.botId,
+      connHelloRev: conn.frontedRevs.get(identity.botId),
+      currentHelloRev: helloFences.currentHelloRev(identity.botId),
+      frameHelloRev: frame?.helloRev,
+      phase: frame?.phase,
+      outcome: frame?.outcome,
+    });
+  }
+
+  async function handleOutbound(conn: GatewayConn, frame: any): Promise<any> {
+    const action = frame?.action ?? {};
+    const op = action?.op;
+    const chatId = action?.chat_id ?? "";
+    const { identity, requested } = resolveAuthorizedConnIdentity(conn, frame);
     if (!identity) {
       const safeReq = sanitizeConnectorLogField(requested ?? "?", 128);
       log(`[connector] outbound failed: no usable identity for botId=${safeReq}`);
       return { success: false, error: `no usable identity for outbound (botId=${safeReq})` };
+    }
+    const fence = helloFences.validateHelloRev(
+      identity.botId,
+      frame.helloRev,
+      conn.frontedRevs.get(identity.botId),
+      conn.fencedBots.has(identity.botId),
+    );
+    if (!fence.ok) {
+      log(`[connector] outbound fenced for botId=${safeLabel(identity.botId)}: ${fence.error}`);
+      return { success: false, error: fence.error, code: fence.code, expectedHelloRev: fence.expectedHelloRev };
     }
     if (typeof chatId !== "string" || chatId !== chatId.trim() || chatId.length < 1 || chatId.length > 128 ||
         /[\s\x00-\x1f\x7f-\x9f\u2028\u2029/\\]/.test(chatId) || /(?:%2f|%5c|%00|%2e%2e)/i.test(chatId) ||
@@ -311,12 +402,10 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
     }
   }
 
-  function send(ws: WebSocket, obj: any) {
+  function send(ws: WebSocket, obj: any): boolean {
     // Newline-delimited (gateway ws_transport.py splits on "\n"): a frame without the
     // terminator never reaches the gateway's frame handler.
-    if (ws.readyState === WebSocket.OPEN) {
-      try { ws.send(JSON.stringify(obj) + "\n"); } catch {}
-    }
+    return backpressure.sendLineOrFuse(ws, JSON.stringify(obj) + "\n") === "sent";
   }
 
   const ready = new Promise<void>((resolve, reject) => {
@@ -392,17 +481,27 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
           if (![...sockets].some(c => c.ws.readyState === WebSocket.OPEN && c.fronted.has(target.botId))) return;
           const deliveryKey = typeof msg.id === "string" && msg.id
             ? JSON.stringify([msg.channel_id, msg.id, target.botId]) : null;
+          const loopTickKey = tick
+            ? JSON.stringify(["loop_tick", target.botId, msg.channel_id, tick.loop_id, tick.next_tick_ms])
+            : null;
           // Reserve synchronously, before async context fetch, across mirrored sockets.
           if (deliveryKey && delivered.recordOrSkip(deliveryKey)) return;
           // A mirrored/replayed tick must not run twice even if its envelope ID changes.
-          if (tick && delivered.recordOrSkip(JSON.stringify(["loop_tick", target.botId, msg.channel_id, tick.loop_id, tick.next_tick_ms]))) return;
+          if (loopTickKey && delivered.recordOrSkip(loopTickKey)) {
+            if (deliveryKey) delivered.unrecord(deliveryKey);
+            return;
+          }
+          const rollbackReservation = () => {
+            if (deliveryKey) delivered.unrecord(deliveryKey);
+            if (loopTickKey) delivered.unrecord(loopTickKey);
+          };
+          const since = !isDm ? lastAddressed.get(key) : undefined;
           if (!isDm) {
             // Attach "what happened since you were last addressed" so the agent gets
             // the conversation BETWEEN its @-mentions without being injected into
             // every unaddressed message. Upstream renders event.context into the
             // event's channel_context ("[Recent channel messages]") — gateway needs
             // no change. Fetch errors fall back to delivering without context.
-            const since = lastAddressed.get(key);
             if (hooks.getChannelContext) {
               const controller = new AbortController();
               let timer: ReturnType<typeof setTimeout> | undefined;
@@ -426,15 +525,6 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
                 if (timer) clearTimeout(timer);
               }
             }
-            if (msg.timestamp && Number.isFinite(Date.parse(msg.timestamp)) &&
-                (!since || Date.parse(msg.timestamp) > Date.parse(since))) {
-              lastAddressed.delete(key);
-              lastAddressed.set(key, msg.timestamp);
-              if (lastAddressed.size > 2000) {
-                const oldestKey = lastAddressed.keys().next().value;
-                if (oldestKey !== undefined) lastAddressed.delete(oldestKey);
-              }
-            }
           }
           if (tick) {
             baseEvent.context = [...(baseEvent.context ?? []), {
@@ -442,18 +532,50 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
               source: {user_name: "AgentsChat runtime"},
             }];
           }
-          const deliverTo = [...sockets].filter((c) => c.ws.readyState === WebSocket.OPEN && c.fronted.has(target.botId)).slice(0, 1);
-          if (deliverTo.length === 0) {
+          const eligibleConns = [...sockets].filter((c) => c.ws.readyState === WebSocket.OPEN && c.fronted.has(target.botId));
+          const preferred = helloFences.pickPreferredSocket(
+            eligibleConns,
+            (c) => c.frontedRevs.get(target.botId) ?? 0,
+          );
+          if (!preferred) {
+            rollbackReservation();
             log(`[connector] inbound dropped for botId=${target.botId}: no agentschat-fronted gateway socket`);
             return;
           }
-          for (const conn of deliverTo) {
-            // Per-connection clone: a single-hello gateway must NOT inherit a
-            // profile stamp meant for a multiplexed sibling socket.
-            const event = { ...baseEvent, source: { ...baseEvent.source } };
-            const profile = hermesSourceProfile(target, conn.fronted.size);
-            if (profile) (event.source as any).profile = profile;
-            send(conn.ws, { type: "inbound", event });
+          // Per-connection clone: a single-hello gateway must NOT inherit a
+          // profile stamp meant for a multiplexed sibling socket.
+          const event = { ...baseEvent, source: { ...baseEvent.source } };
+          const profile = hermesSourceProfile(target, preferred.fronted.size);
+          if (profile) (event.source as any).profile = profile;
+          const deliveryId = generateDeliveryId();
+          const connHelloRev = preferred.frontedRevs.get(target.botId) ?? helloFences.currentHelloRev(target.botId);
+          const sent = send(preferred.ws, {
+            type: "inbound",
+            deliveryId,
+            helloRev: connHelloRev,
+            event,
+          });
+          if (!sent) {
+            rollbackReservation();
+            log(`[connector] inbound send failed for botId=${target.botId}; reservation rolled back`);
+            return;
+          }
+          deliveryLedger.recordDispatched({
+            deliveryId,
+            deliveryKey,
+            botId: target.botId,
+            channelId: String(msg.channel_id ?? ""),
+            messageId: String(msg.id ?? ""),
+            helloRev: connHelloRev,
+          });
+          if (!isDm && msg.timestamp && Number.isFinite(Date.parse(msg.timestamp)) &&
+              (!since || Date.parse(msg.timestamp) > Date.parse(since))) {
+            lastAddressed.delete(key);
+            lastAddressed.set(key, msg.timestamp);
+            if (lastAddressed.size > 2000) {
+              const oldestKey = lastAddressed.keys().next().value;
+              if (oldestKey !== undefined) lastAddressed.delete(oldestKey);
+            }
           }
         });
         inboundQueues.set(key, job);
@@ -465,6 +587,9 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
     connections() {
       return sockets.size;
     },
+    getDeliveryStats() {
+      return deliveryLedger.getStats();
+    },
     reloadIdentities(next: Identity[]) {
       if (!next || next.length === 0) {
         throw new Error("reloadIdentities requires a non-empty identity list");
@@ -473,7 +598,11 @@ export function startConnector(config: ConnectorConfig): ConnectorHandle {
       for (const conn of sockets) {
         for (const botId of conn.fronted) {
           const id = table.forBot(botId);
-          if (!id || id.gatewayId !== conn.gatewayId || !safeSecretEqual(id.secret, conn.secret)) conn.fronted.delete(botId);
+          if (!id || id.gatewayId !== conn.gatewayId || !safeSecretEqual(id.secret, conn.secret)) {
+            conn.fronted.delete(botId);
+            conn.frontedRevs.delete(botId);
+            conn.fencedBots.delete(botId);
+          }
         }
       }
       // Rebuild upgrade-auth secrets in place so the upgrade handler sees them.

@@ -611,6 +611,278 @@ function appendWakeQueue(queueFile, payload, maxLines = MAX_WAKE_QUEUE_LINES, fs
   return true;
 }
 
+// src/heartbeat.ts
+var WS_CONNECTING = 0;
+var WS_OPEN = 1;
+var WS_CLOSING = 2;
+var WS_CLOSED = 3;
+var MAX_TIMER_MS = 2147483647;
+var DEFAULT_STALL_MARGIN_MS = 7500;
+function clampPositiveMs(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.max(1, Math.min(Math.floor(value), MAX_TIMER_MS)) : fallback;
+}
+function defaultMonotonicNow() {
+  return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Number.NaN;
+}
+
+class HeartbeatMonitor {
+  lastPong;
+  lastTickAt;
+  lastMonotonicAt;
+  timer = null;
+  wakeProbeTimer = null;
+  wakeProbeDeadline = null;
+  connectingSince = null;
+  connectingWakeGraceUsed = false;
+  reconnecting = false;
+  deps;
+  monotonicNow;
+  onWakeProbe;
+  pingInterval;
+  pongTimeout;
+  connectTimeout;
+  appNapGraceMs;
+  stalledTickMs;
+  constructor(deps, pingInterval = 30000, pongTimeout = 90000, connectTimeout = 30000, options) {
+    this.deps = deps;
+    this.pingInterval = clampPositiveMs(pingInterval, 30000);
+    this.pongTimeout = clampPositiveMs(pongTimeout, 90000);
+    this.connectTimeout = clampPositiveMs(connectTimeout, 30000);
+    const graceRaw = options?.appNapGraceMs;
+    this.appNapGraceMs = typeof graceRaw === "number" && Number.isFinite(graceRaw) && graceRaw > 0 ? Math.max(1, Math.min(Math.floor(graceRaw), MAX_TIMER_MS)) : 0;
+    const defaultStall = Math.min(MAX_TIMER_MS, this.pingInterval + DEFAULT_STALL_MARGIN_MS);
+    this.stalledTickMs = this.appNapGraceMs > 0 ? clampPositiveMs(options?.stalledTickMs, defaultStall) : 0;
+    this.monotonicNow = options?.monotonicNow ?? defaultMonotonicNow;
+    this.onWakeProbe = options?.onWakeProbe;
+    const now = Date.now();
+    this.lastPong = now;
+    this.lastTickAt = now;
+    this.lastMonotonicAt = this.appNapGraceMs > 0 ? this.readMonotonic() : null;
+  }
+  get isWakeProbeActive() {
+    return this.wakeProbeDeadline !== null;
+  }
+  receivedPong() {
+    const now = Date.now();
+    this.lastPong = now;
+    this.lastTickAt = now;
+    if (this.appNapGraceMs > 0) {
+      this.lastMonotonicAt = this.readMonotonic();
+    }
+    this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
+    this.reconnecting = false;
+    this.clearWakeProbe();
+  }
+  start() {
+    this.stop();
+    const now = Date.now();
+    this.lastPong = now;
+    this.lastTickAt = now;
+    this.lastMonotonicAt = this.appNapGraceMs > 0 ? this.readMonotonic() : null;
+    this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
+    this.reconnecting = false;
+    this.timer = setInterval(() => this.tick(), this.pingInterval);
+    this.timer?.unref?.();
+  }
+  stop() {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    this.clearWakeProbe();
+  }
+  resetReconnecting() {
+    this.reconnecting = false;
+  }
+  notifySystemWake() {
+    if (this.appNapGraceMs <= 0 || this.reconnecting)
+      return false;
+    let state;
+    try {
+      state = this.deps.getReadyState();
+    } catch {
+      this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
+      this.safeReconnect("readyState failed");
+      return false;
+    }
+    const now = Date.now();
+    this.lastTickAt = now;
+    this.lastMonotonicAt = this.readMonotonic();
+    if (state === WS_OPEN) {
+      if (this.wakeProbeDeadline !== null)
+        return false;
+      this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
+      this.armWakeProbe(now, "system_wake");
+      try {
+        this.deps.sendPing();
+      } catch {
+        this.safeReconnect("ping send failed");
+        return false;
+      }
+      return true;
+    }
+    if (state === WS_CONNECTING) {
+      if (!this.connectingWakeGraceUsed) {
+        const remaining = Math.min(this.appNapGraceMs, this.connectTimeout);
+        this.connectingSince = now - Math.max(0, this.connectTimeout - remaining);
+        this.connectingWakeGraceUsed = true;
+      }
+      return false;
+    }
+    this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
+    this.safeReconnect(state === WS_CLOSING ? "stuck closing" : "closed");
+    return false;
+  }
+  tick() {
+    let state;
+    try {
+      state = this.deps.getReadyState();
+    } catch {
+      this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
+      this.safeReconnect("readyState failed");
+      return;
+    }
+    const now = Date.now();
+    const mono = this.appNapGraceMs > 0 ? this.readMonotonic() : null;
+    const stallReason = this.detectStallReason(now, mono);
+    this.lastTickAt = now;
+    if (this.appNapGraceMs > 0) {
+      this.lastMonotonicAt = mono;
+    }
+    if (state === WS_OPEN) {
+      this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
+      if (this.lastPong > now) {
+        this.lastPong = now;
+      }
+      if (this.wakeProbeDeadline !== null) {
+        if (this.wakeProbeDeadline - now > this.appNapGraceMs) {
+          this.wakeProbeDeadline = now + this.appNapGraceMs;
+        }
+        if (now >= this.wakeProbeDeadline) {
+          this.safeReconnect("wake probe timeout");
+          return;
+        }
+        try {
+          this.deps.sendPing();
+        } catch {
+          this.safeReconnect("ping send failed");
+        }
+        return;
+      }
+      if (now - this.lastPong > this.pongTimeout) {
+        if (this.appNapGraceMs > 0 && stallReason !== null && !this.reconnecting) {
+          this.armWakeProbe(now, stallReason);
+          try {
+            this.deps.sendPing();
+          } catch {
+            this.safeReconnect("ping send failed");
+          }
+          return;
+        }
+        this.safeReconnect("pong timeout");
+        return;
+      }
+      if (this.appNapGraceMs > 0 && stallReason === "clock_jump" && !this.reconnecting) {
+        this.armWakeProbe(now, "clock_jump");
+      }
+      try {
+        this.deps.sendPing();
+      } catch {
+        this.safeReconnect("ping send failed");
+      }
+      return;
+    }
+    this.clearWakeProbe();
+    if (state === WS_CONNECTING) {
+      if (this.connectingSince === null || this.connectingSince > now) {
+        this.connectingSince = now;
+        this.connectingWakeGraceUsed = false;
+      } else if (now - this.connectingSince > this.connectTimeout) {
+        if (this.appNapGraceMs > 0 && stallReason !== null && !this.connectingWakeGraceUsed && !this.reconnecting) {
+          const remaining = Math.min(this.appNapGraceMs, this.connectTimeout);
+          this.connectingSince = now - Math.max(0, this.connectTimeout - remaining);
+          this.connectingWakeGraceUsed = true;
+          return;
+        }
+        this.connectingSince = null;
+        this.connectingWakeGraceUsed = false;
+        this.safeReconnect("connect timeout");
+      }
+      return;
+    }
+    this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
+    this.safeReconnect(state === WS_CLOSING ? "stuck closing" : "closed");
+  }
+  readMonotonic() {
+    try {
+      const value = this.monotonicNow();
+      return typeof value === "number" && Number.isFinite(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  detectStallReason(now, mono) {
+    if (this.appNapGraceMs <= 0 || this.stalledTickMs <= 0)
+      return null;
+    const wallDelta = now - this.lastTickAt;
+    if (mono !== null && this.lastMonotonicAt !== null) {
+      const monoDelta = mono - this.lastMonotonicAt;
+      if (wallDelta - monoDelta >= this.stalledTickMs) {
+        return "clock_jump";
+      }
+      if (monoDelta >= this.stalledTickMs) {
+        return "stalled_tick";
+      }
+    }
+    if (wallDelta >= this.stalledTickMs) {
+      return "stalled_tick";
+    }
+    return null;
+  }
+  armWakeProbe(now, reason) {
+    this.clearWakeProbe();
+    const deadline = now + this.appNapGraceMs;
+    this.wakeProbeDeadline = deadline;
+    if (this.timer !== null) {
+      const delayMs = Math.min(MAX_TIMER_MS, this.appNapGraceMs + 1);
+      this.wakeProbeTimer = setTimeout(() => {
+        this.wakeProbeTimer = null;
+        this.tick();
+      }, delayMs);
+      this.wakeProbeTimer?.unref?.();
+    }
+    try {
+      this.onWakeProbe?.(reason, deadline);
+    } catch {}
+  }
+  clearWakeProbe() {
+    this.wakeProbeDeadline = null;
+    if (this.wakeProbeTimer) {
+      clearTimeout(this.wakeProbeTimer);
+      this.wakeProbeTimer = null;
+    }
+  }
+  safeReconnect(reason) {
+    this.clearWakeProbe();
+    if (this.reconnecting)
+      return;
+    this.reconnecting = true;
+    try {
+      this.deps.reconnect();
+    } catch {
+      this.reconnecting = false;
+    }
+  }
+}
+
 // src/reconnect.ts
 function safeUnitRand(rand) {
   let r;
@@ -668,6 +940,7 @@ class MuseAgentChatClient {
   ws = null;
   sessionId = null;
   heartbeatTimer = null;
+  heartbeatMonitor = null;
   reconnectTimer = null;
   connectTimer = null;
   nextReconnectDelayOverrideMs = null;
@@ -730,6 +1003,8 @@ class MuseAgentChatClient {
         clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = null;
       }
+      this.heartbeatMonitor?.stop();
+      this.heartbeatMonitor = null;
       const prevWs = this.ws;
       this.ws = null;
       this.sessionId = null;
@@ -769,6 +1044,8 @@ class MuseAgentChatClient {
       clearTimeout(this.reconnectTimer);
     if (this.heartbeatTimer)
       clearInterval(this.heartbeatTimer);
+    this.heartbeatMonitor?.stop();
+    this.heartbeatMonitor = null;
     this.reconnectTimer = null;
     this.heartbeatTimer = null;
     if (!this.connectSettled) {
@@ -895,19 +1172,36 @@ class MuseAgentChatClient {
       }
       if (this.heartbeatTimer)
         clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = setInterval(() => {
-        if (this.ws !== ws)
-          return;
-        if (ws.readyState === WebSocket.OPEN) {
+      this.heartbeatMonitor?.stop();
+      const hb = new HeartbeatMonitor({
+        getReadyState: () => this.ws === ws ? ws.readyState : WS_CLOSED,
+        sendPing: () => {
+          if (this.ws !== ws)
+            return;
           try {
             this.send({ type: "ping", timestamp: new Date().toISOString() });
           } catch (err) {
             this.emitError(err instanceof Error ? err : new Error(String(err)));
-            try {
-              ws.close();
-            } catch {}
+            throw err;
           }
+        },
+        reconnect: () => {
+          if (this.ws !== ws)
+            return;
+          this.debug("heartbeat:timeout", { agentId: this.agentId });
+          try {
+            ws.close();
+          } catch {}
         }
+      }, this.heartbeatIntervalMs, Math.min(MAX_TIMER_DELAY_MS, Math.max(this.heartbeatIntervalMs * 3, 300)), this.connectTimeoutMs || 30000, {
+        appNapGraceMs: Math.min(1e4, this.heartbeatIntervalMs),
+        stalledTickMs: Math.min(MAX_TIMER_DELAY_MS, this.heartbeatIntervalMs + 7500)
+      });
+      this.heartbeatMonitor = hb;
+      this.heartbeatTimer = setInterval(() => {
+        if (this.ws !== ws || this.heartbeatMonitor !== hb)
+          return;
+        hb.tick();
       }, this.heartbeatIntervalMs);
       this.heartbeatTimer.unref?.();
     };
@@ -936,6 +1230,8 @@ class MuseAgentChatClient {
       if (this.heartbeatTimer)
         clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+      this.heartbeatMonitor?.stop();
+      this.heartbeatMonitor = null;
       this.sessionId = null;
       this.sessionJoined.clear();
       if (!this.connectSettled && !this.reconnect) {
@@ -985,6 +1281,9 @@ class MuseAgentChatClient {
       return;
     }
     const msg = parsed;
+    if (msg.type !== "auth_error") {
+      this.heartbeatMonitor?.receivedPong();
+    }
     if (msg.type === "auth_ok") {
       this.clearConnectTimer();
       this.sessionId = typeof msg.session_id === "string" ? msg.session_id : null;

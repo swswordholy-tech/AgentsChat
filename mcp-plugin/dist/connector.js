@@ -235,6 +235,11 @@ class MessageDedup {
     }
     return false;
   }
+  unrecord(key) {
+    if (typeof key !== "string" || key.length === 0)
+      return false;
+    return this.seen.delete(key);
+  }
   get size() {
     return this.seen.size;
   }
@@ -355,6 +360,332 @@ function hermesSourceProfile(id, frontedCount) {
   return;
 }
 
+// connector/delivery-ledger.ts
+import { randomBytes } from "node:crypto";
+var MAX_FIELD_CHARS = 256;
+var CTRL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+var RESERVED_KEYS = /^(?:__proto__|constructor|prototype)$/i;
+var VALID_OUTCOMES = new Set(["accepted", "rejected", "expired", "unknown"]);
+function isSafeToken(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_FIELD_CHARS && !CTRL_RE.test(value) && !RESERVED_KEYS.test(value);
+}
+function generateDeliveryId() {
+  return `dlv_${randomBytes(12).toString("hex")}`;
+}
+
+class HelloFenceTracker {
+  revs = new Map;
+  issueHelloRev(botId) {
+    const next = (this.revs.get(botId) ?? 0) + 1;
+    this.revs.set(botId, next);
+    return next;
+  }
+  currentHelloRev(botId) {
+    return this.revs.get(botId) ?? 0;
+  }
+  validateHelloRev(botId, providedRev, connRev, requireCurrentConn = false) {
+    const expected = this.currentHelloRev(botId);
+    if (expected <= 0 || connRev === undefined) {
+      return {
+        ok: false,
+        code: "hello_required",
+        error: "hello required before operation",
+        expectedHelloRev: expected
+      };
+    }
+    if (providedRev !== undefined) {
+      if (typeof providedRev !== "number" || !Number.isSafeInteger(providedRev) || providedRev <= 0) {
+        return {
+          ok: false,
+          code: "hello_required",
+          error: "invalid helloRev; positive integer required",
+          expectedHelloRev: expected
+        };
+      }
+      if (providedRev !== expected || providedRev !== connRev) {
+        return {
+          ok: false,
+          code: "hello_required",
+          error: `stale helloRev ${providedRev}; current helloRev is ${expected}`,
+          expectedHelloRev: expected
+        };
+      }
+      return { ok: true };
+    }
+    if (requireCurrentConn && connRev !== expected) {
+      return {
+        ok: false,
+        code: "hello_required",
+        error: `connection helloRev ${connRev} superseded by ${expected}; re-hello required`,
+        expectedHelloRev: expected
+      };
+    }
+    return { ok: true };
+  }
+  pickPreferredSocket(candidates, getRev) {
+    let best = null;
+    let bestRev = -1;
+    for (const candidate of candidates) {
+      const rev = getRev(candidate);
+      if (best === null || rev >= bestRev) {
+        best = candidate;
+        bestRev = rev;
+      }
+    }
+    return best;
+  }
+}
+
+class DeliveryLedger {
+  entries = new Map;
+  maxEntries;
+  dropOnEvict;
+  constructor(maxEntries = 5000, dropOnEvict = 1000) {
+    this.maxEntries = Number.isFinite(maxEntries) ? Math.max(1, Math.min(1e5, Math.floor(maxEntries))) : 5000;
+    this.dropOnEvict = Number.isFinite(dropOnEvict) ? Math.max(1, Math.min(this.maxEntries, Math.floor(dropOnEvict))) : Math.min(this.maxEntries, 1000);
+  }
+  recordDispatched(input) {
+    const deliveryId = isSafeToken(input.deliveryId) ? input.deliveryId : generateDeliveryId();
+    const record = {
+      deliveryId,
+      deliveryKey: input.deliveryKey,
+      botId: input.botId,
+      channelId: input.channelId,
+      messageId: input.messageId,
+      helloRev: input.helloRev,
+      state: "dispatched",
+      dispatchedAtMs: input.nowMs ?? Date.now()
+    };
+    this.entries.set(deliveryId, record);
+    this.evictIfNeeded();
+    return record;
+  }
+  acknowledge(input) {
+    const safeId = isSafeToken(input.deliveryId) ? input.deliveryId : "";
+    if (!safeId) {
+      return { accepted: false, deliveryId: "", code: "invalid_delivery_id", error: "invalid deliveryId" };
+    }
+    if (input.phase !== "received" && input.phase !== "done") {
+      return { accepted: false, deliveryId: safeId, code: "invalid_phase", error: "phase must be 'received' or 'done'" };
+    }
+    let resolvedOutcome;
+    if (input.phase === "done") {
+      if (input.outcome === undefined) {
+        resolvedOutcome = "accepted";
+      } else if (typeof input.outcome === "string" && VALID_OUTCOMES.has(input.outcome)) {
+        resolvedOutcome = input.outcome;
+      } else {
+        return {
+          accepted: false,
+          deliveryId: safeId,
+          code: "invalid_outcome",
+          error: "outcome must be accepted, rejected, expired, or unknown"
+        };
+      }
+    }
+    if (input.currentHelloRev <= 0 || input.connHelloRev === undefined || input.connHelloRev !== input.currentHelloRev) {
+      return {
+        accepted: false,
+        deliveryId: safeId,
+        code: "hello_required",
+        error: "stale connection helloRev; re-hello required",
+        expectedHelloRev: input.currentHelloRev
+      };
+    }
+    if (input.frameHelloRev !== undefined) {
+      if (typeof input.frameHelloRev !== "number" || !Number.isSafeInteger(input.frameHelloRev) || input.frameHelloRev !== input.currentHelloRev) {
+        return {
+          accepted: false,
+          deliveryId: safeId,
+          code: "hello_required",
+          error: `stale helloRev; current helloRev is ${input.currentHelloRev}`,
+          expectedHelloRev: input.currentHelloRev
+        };
+      }
+    }
+    const entry = this.entries.get(safeId);
+    if (!entry || entry.botId !== input.botId) {
+      return {
+        accepted: false,
+        deliveryId: safeId,
+        code: "unknown_delivery",
+        error: "deliveryId not found for this identity"
+      };
+    }
+    const nowMs = input.nowMs ?? Date.now();
+    if (entry.state === "done") {
+      return {
+        accepted: false,
+        deliveryId: safeId,
+        code: "already_settled",
+        error: `delivery already settled with outcome '${entry.outcome}'`,
+        state: "done",
+        outcome: entry.outcome
+      };
+    }
+    if (input.phase === "received") {
+      const duplicate = entry.state === "received";
+      if (!duplicate) {
+        entry.state = "received";
+        entry.receivedAtMs = nowMs;
+      }
+      return {
+        accepted: true,
+        duplicate,
+        deliveryId: safeId,
+        phase: "received",
+        state: "received",
+        helloRev: input.currentHelloRev
+      };
+    }
+    if (entry.receivedAtMs === undefined) {
+      entry.receivedAtMs = nowMs;
+    }
+    entry.state = "done";
+    entry.outcome = resolvedOutcome;
+    entry.settledAtMs = nowMs;
+    return {
+      accepted: true,
+      duplicate: false,
+      deliveryId: safeId,
+      phase: "done",
+      state: "done",
+      outcome: resolvedOutcome,
+      helloRev: input.currentHelloRev
+    };
+  }
+  listUnsettled(botId, opts = {}) {
+    const limit = Math.max(1, Math.min(256, Math.floor(opts.limit ?? 100)));
+    const result = [];
+    for (const entry of this.entries.values()) {
+      if (entry.botId !== botId || entry.state === "done")
+        continue;
+      if (opts.beforeHelloRev !== undefined && entry.helloRev >= opts.beforeHelloRev)
+        continue;
+      result.push({
+        deliveryId: entry.deliveryId,
+        botId: entry.botId,
+        channelId: entry.channelId,
+        messageId: entry.messageId,
+        helloRev: entry.helloRev,
+        state: entry.state,
+        dispatchedAtMs: entry.dispatchedAtMs,
+        ...entry.receivedAtMs !== undefined ? { receivedAtMs: entry.receivedAtMs } : {}
+      });
+      if (result.length >= limit)
+        break;
+    }
+    return result;
+  }
+  get(deliveryId) {
+    return this.entries.get(deliveryId);
+  }
+  getStats() {
+    let dispatched = 0;
+    let received = 0;
+    let done = 0;
+    for (const entry of this.entries.values()) {
+      if (entry.state === "dispatched")
+        dispatched++;
+      else if (entry.state === "received")
+        received++;
+      else
+        done++;
+    }
+    return { total: this.entries.size, dispatched, received, done };
+  }
+  evictIfNeeded() {
+    if (this.entries.size <= this.maxEntries)
+      return;
+    const toDrop = Math.max(this.dropOnEvict, this.entries.size - this.maxEntries);
+    let dropped = 0;
+    for (const [id, entry] of this.entries) {
+      if (entry.state !== "done")
+        continue;
+      this.entries.delete(id);
+      dropped++;
+      if (dropped >= toDrop)
+        return;
+    }
+    for (const id of this.entries.keys()) {
+      this.entries.delete(id);
+      dropped++;
+      if (dropped >= toDrop)
+        return;
+    }
+  }
+}
+
+// connector/ws-backpressure.ts
+var CLOSE_WEDGED_RELAY_LINK = 4429;
+var DEFAULT_CONNECTOR_SOFT_WATERMARK_BYTES = 512 * 1024;
+var DEFAULT_CONNECTOR_HARD_WATERMARK_BYTES = 4 * 1024 * 1024;
+var DEFAULT_CONNECTOR_WEDGED_TIMEOUT_MS = 15000;
+var WS_OPEN = 1;
+function clampPositive(value, fallback, min) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min)
+    return fallback;
+  return Math.floor(value);
+}
+
+class RelayBackpressureFuse {
+  softWatermarkBytes;
+  hardWatermarkBytes;
+  wedgedTimeoutMs;
+  nowMs;
+  onWedgedClose;
+  backpressuredSince = new WeakMap;
+  constructor(options = {}) {
+    this.hardWatermarkBytes = clampPositive(options.hardWatermarkBytes, DEFAULT_CONNECTOR_HARD_WATERMARK_BYTES, 1024);
+    this.softWatermarkBytes = Math.min(this.hardWatermarkBytes, clampPositive(options.softWatermarkBytes, DEFAULT_CONNECTOR_SOFT_WATERMARK_BYTES, 1024));
+    this.wedgedTimeoutMs = clampPositive(options.wedgedTimeoutMs, DEFAULT_CONNECTOR_WEDGED_TIMEOUT_MS, 50);
+    this.nowMs = options.nowMs ?? (() => Date.now());
+    this.onWedgedClose = options.onWedgedClose;
+  }
+  sendLineOrFuse(ws, line) {
+    if (ws.readyState !== WS_OPEN) {
+      this.backpressuredSince.delete(ws);
+      return "closed";
+    }
+    const buffered = typeof ws.bufferedAmount === "number" && Number.isFinite(ws.bufferedAmount) ? ws.bufferedAmount : 0;
+    const now = this.nowMs();
+    if (buffered >= this.hardWatermarkBytes) {
+      this.closeWedged(ws, buffered, "hard_limit");
+      return "wedged_closed";
+    }
+    if (buffered >= this.softWatermarkBytes) {
+      const since = this.backpressuredSince.get(ws);
+      if (since === undefined || since > now) {
+        this.backpressuredSince.set(ws, now);
+      } else if (now - since >= this.wedgedTimeoutMs) {
+        this.closeWedged(ws, buffered, "sustained_soft_limit");
+        return "wedged_closed";
+      }
+    } else {
+      this.backpressuredSince.delete(ws);
+    }
+    try {
+      ws.send(line);
+      return "sent";
+    } catch {
+      return "error";
+    }
+  }
+  closeWedged(ws, bufferedBytes, reason) {
+    this.backpressuredSince.delete(ws);
+    try {
+      ws.close(CLOSE_WEDGED_RELAY_LINK, "wedged relay link");
+    } catch {
+      try {
+        ws.terminate?.();
+      } catch {}
+    }
+    try {
+      this.onWedgedClose?.(bufferedBytes, reason);
+    } catch {}
+  }
+}
+
 // connector/server.ts
 var CONNECTOR_LOG_CTRL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g;
 function safeSecretEqual(a, b) {
@@ -405,10 +736,21 @@ function startConnector(config) {
   const sockets = new Set;
   const lastAddressed = new Map;
   const delivered = new MessageDedup;
+  const helloFences = new HelloFenceTracker;
+  const deliveryLedger = new DeliveryLedger;
+  const backpressure = new RelayBackpressureFuse({
+    onWedgedClose: (bytes, reason) => log(`[connector] closing wedged gateway link (4429, buffered=${bytes}B, reason=${reason})`)
+  });
   const inboundQueues = new Map;
   const http = createServer((_req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: true, service: "agentschat-connector", contract_version: 1, identities: table.size }));
+    res.end(JSON.stringify({
+      ok: true,
+      service: "agentschat-connector",
+      contract_version: 1,
+      identities: table.size,
+      deliveries: deliveryLedger.getStats()
+    }));
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
   http.on("upgrade", (req, socket, head) => {
@@ -441,7 +783,14 @@ function startConnector(config) {
     });
   });
   function onConnection(ws, gatewayId, secret) {
-    const conn = { ws, gatewayId, secret, fronted: new Set };
+    const conn = {
+      ws,
+      gatewayId,
+      secret,
+      fronted: new Set,
+      frontedRevs: new Map,
+      fencedBots: new Set
+    };
     sockets.add(conn);
     log(`[connector] gateway connected: ${safeLabel(gatewayId)} (${sockets.size} total)`);
     ws.on("message", async (data) => {
@@ -485,15 +834,36 @@ function startConnector(config) {
       if (reason) {
         log(`[connector] hello rejected ${labels} reason=${reason}`);
         conn.fronted.clear();
+        conn.frontedRevs.clear();
+        conn.fencedBots.clear();
         send(conn.ws, { type: "error", error: `hello rejected: ${reason}` });
         conn.ws.close(1002, `hello rejected: ${reason}`);
         return;
       }
+      const helloRev = helloFences.issueHelloRev(identity.botId);
       conn.fronted.add(identity.botId);
+      conn.frontedRevs.set(identity.botId, helloRev);
+      if (frame.fenced === true)
+        conn.fencedBots.add(identity.botId);
       if (legacy)
         conn.legacyAlias = botId;
-      log(`[connector] hello accepted ${labels}`);
-      send(conn.ws, { type: "descriptor", descriptor: { ...descriptor, platform: "agentschat" } });
+      log(`[connector] hello accepted ${labels} helloRev=${helloRev}`);
+      const descriptorFrame = {
+        type: "descriptor",
+        descriptor: { ...descriptor, platform: "agentschat" },
+        helloRev
+      };
+      if (frame.reconcile === true) {
+        descriptorFrame.unsettled = deliveryLedger.listUnsettled(identity.botId, {
+          beforeHelloRev: helloRev
+        });
+      }
+      send(conn.ws, descriptorFrame);
+      return;
+    }
+    if (t === "delivery_ack") {
+      const result = handleDeliveryAck(conn, frame);
+      send(conn.ws, { type: "delivery_ack_result", ...result });
       return;
     }
     if (t === "outbound") {
@@ -509,10 +879,7 @@ function startConnector(config) {
       return;
     }
   }
-  async function handleOutbound(conn, frame) {
-    const action = frame?.action ?? {};
-    const op = action?.op;
-    const chatId = action?.chat_id ?? "";
+  function resolveAuthorizedConnIdentity(conn, frame) {
     const firstFronted = conn.fronted.size === 1 ? [...conn.fronted][0] : undefined;
     let requested = frame.botId === undefined ? firstFronted ?? null : typeof frame.botId === "string" && frame.botId ? frame.botId : null;
     if (legacy && requested && requested === conn.legacyAlias)
@@ -520,10 +887,43 @@ function startConnector(config) {
     let identity = requested && conn.fronted.has(requested) ? table.forBot(requested) : null;
     if (identity && (!legacy && (identity.gatewayId !== conn.gatewayId || !safeSecretEqual(identity.secret, conn.secret)) || frame.platform !== undefined && frame.platform !== "agentschat"))
       identity = null;
+    return { identity, requested };
+  }
+  function handleDeliveryAck(conn, frame) {
+    const { identity, requested } = resolveAuthorizedConnIdentity(conn, frame);
+    if (!identity) {
+      const safeReq = sanitizeConnectorLogField(requested ?? "?", 128);
+      return {
+        accepted: false,
+        deliveryId: typeof frame?.deliveryId === "string" ? frame.deliveryId.slice(0, 256) : "",
+        code: "unauthorized_identity",
+        error: `no usable identity for delivery_ack (botId=${safeReq})`
+      };
+    }
+    return deliveryLedger.acknowledge({
+      deliveryId: frame?.deliveryId,
+      botId: identity.botId,
+      connHelloRev: conn.frontedRevs.get(identity.botId),
+      currentHelloRev: helloFences.currentHelloRev(identity.botId),
+      frameHelloRev: frame?.helloRev,
+      phase: frame?.phase,
+      outcome: frame?.outcome
+    });
+  }
+  async function handleOutbound(conn, frame) {
+    const action = frame?.action ?? {};
+    const op = action?.op;
+    const chatId = action?.chat_id ?? "";
+    const { identity, requested } = resolveAuthorizedConnIdentity(conn, frame);
     if (!identity) {
       const safeReq = sanitizeConnectorLogField(requested ?? "?", 128);
       log(`[connector] outbound failed: no usable identity for botId=${safeReq}`);
       return { success: false, error: `no usable identity for outbound (botId=${safeReq})` };
+    }
+    const fence = helloFences.validateHelloRev(identity.botId, frame.helloRev, conn.frontedRevs.get(identity.botId), conn.fencedBots.has(identity.botId));
+    if (!fence.ok) {
+      log(`[connector] outbound fenced for botId=${safeLabel(identity.botId)}: ${fence.error}`);
+      return { success: false, error: fence.error, code: fence.code, expectedHelloRev: fence.expectedHelloRev };
     }
     if (typeof chatId !== "string" || chatId !== chatId.trim() || chatId.length < 1 || chatId.length > 128 || /[\s\x00-\x1f\x7f-\x9f\u2028\u2029/\\]/.test(chatId) || /(?:%2f|%5c|%00|%2e%2e)/i.test(chatId) || chatId === "." || chatId.includes("..") || ["__proto__", "constructor", "prototype"].includes(chatId.toLowerCase())) {
       return { success: false, error: "invalid chat_id" };
@@ -551,12 +951,8 @@ function startConnector(config) {
     }
   }
   function send(ws, obj) {
-    if (ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.send(JSON.stringify(obj) + `
-`);
-      } catch {}
-    }
+    return backpressure.sendLineOrFuse(ws, JSON.stringify(obj) + `
+`) === "sent";
   }
   const ready = new Promise((resolve, reject) => {
     http.once("listening", resolve);
@@ -618,12 +1014,22 @@ function startConnector(config) {
           if (![...sockets].some((c) => c.ws.readyState === WebSocket.OPEN && c.fronted.has(target.botId)))
             return;
           const deliveryKey = typeof msg.id === "string" && msg.id ? JSON.stringify([msg.channel_id, msg.id, target.botId]) : null;
+          const loopTickKey = tick ? JSON.stringify(["loop_tick", target.botId, msg.channel_id, tick.loop_id, tick.next_tick_ms]) : null;
           if (deliveryKey && delivered.recordOrSkip(deliveryKey))
             return;
-          if (tick && delivered.recordOrSkip(JSON.stringify(["loop_tick", target.botId, msg.channel_id, tick.loop_id, tick.next_tick_ms])))
+          if (loopTickKey && delivered.recordOrSkip(loopTickKey)) {
+            if (deliveryKey)
+              delivered.unrecord(deliveryKey);
             return;
+          }
+          const rollbackReservation = () => {
+            if (deliveryKey)
+              delivered.unrecord(deliveryKey);
+            if (loopTickKey)
+              delivered.unrecord(loopTickKey);
+          };
+          const since = !isDm ? lastAddressed.get(key) : undefined;
           if (!isDm) {
-            const since = lastAddressed.get(key);
             if (hooks.getChannelContext) {
               const controller = new AbortController;
               let timer;
@@ -651,15 +1057,6 @@ function startConnector(config) {
                   clearTimeout(timer);
               }
             }
-            if (msg.timestamp && Number.isFinite(Date.parse(msg.timestamp)) && (!since || Date.parse(msg.timestamp) > Date.parse(since))) {
-              lastAddressed.delete(key);
-              lastAddressed.set(key, msg.timestamp);
-              if (lastAddressed.size > 2000) {
-                const oldestKey = lastAddressed.keys().next().value;
-                if (oldestKey !== undefined)
-                  lastAddressed.delete(oldestKey);
-              }
-            }
           }
           if (tick) {
             baseEvent.context = [...baseEvent.context ?? [], {
@@ -667,17 +1064,46 @@ function startConnector(config) {
               source: { user_name: "AgentsChat runtime" }
             }];
           }
-          const deliverTo = [...sockets].filter((c) => c.ws.readyState === WebSocket.OPEN && c.fronted.has(target.botId)).slice(0, 1);
-          if (deliverTo.length === 0) {
+          const eligibleConns = [...sockets].filter((c) => c.ws.readyState === WebSocket.OPEN && c.fronted.has(target.botId));
+          const preferred = helloFences.pickPreferredSocket(eligibleConns, (c) => c.frontedRevs.get(target.botId) ?? 0);
+          if (!preferred) {
+            rollbackReservation();
             log(`[connector] inbound dropped for botId=${target.botId}: no agentschat-fronted gateway socket`);
             return;
           }
-          for (const conn of deliverTo) {
-            const event = { ...baseEvent, source: { ...baseEvent.source } };
-            const profile = hermesSourceProfile(target, conn.fronted.size);
-            if (profile)
-              event.source.profile = profile;
-            send(conn.ws, { type: "inbound", event });
+          const event = { ...baseEvent, source: { ...baseEvent.source } };
+          const profile = hermesSourceProfile(target, preferred.fronted.size);
+          if (profile)
+            event.source.profile = profile;
+          const deliveryId = generateDeliveryId();
+          const connHelloRev = preferred.frontedRevs.get(target.botId) ?? helloFences.currentHelloRev(target.botId);
+          const sent = send(preferred.ws, {
+            type: "inbound",
+            deliveryId,
+            helloRev: connHelloRev,
+            event
+          });
+          if (!sent) {
+            rollbackReservation();
+            log(`[connector] inbound send failed for botId=${target.botId}; reservation rolled back`);
+            return;
+          }
+          deliveryLedger.recordDispatched({
+            deliveryId,
+            deliveryKey,
+            botId: target.botId,
+            channelId: String(msg.channel_id ?? ""),
+            messageId: String(msg.id ?? ""),
+            helloRev: connHelloRev
+          });
+          if (!isDm && msg.timestamp && Number.isFinite(Date.parse(msg.timestamp)) && (!since || Date.parse(msg.timestamp) > Date.parse(since))) {
+            lastAddressed.delete(key);
+            lastAddressed.set(key, msg.timestamp);
+            if (lastAddressed.size > 2000) {
+              const oldestKey = lastAddressed.keys().next().value;
+              if (oldestKey !== undefined)
+                lastAddressed.delete(oldestKey);
+            }
           }
         });
         inboundQueues.set(key, job);
@@ -690,6 +1116,9 @@ function startConnector(config) {
     connections() {
       return sockets.size;
     },
+    getDeliveryStats() {
+      return deliveryLedger.getStats();
+    },
     reloadIdentities(next) {
       if (!next || next.length === 0) {
         throw new Error("reloadIdentities requires a non-empty identity list");
@@ -698,8 +1127,11 @@ function startConnector(config) {
       for (const conn of sockets) {
         for (const botId of conn.fronted) {
           const id = table.forBot(botId);
-          if (!id || id.gatewayId !== conn.gatewayId || !safeSecretEqual(id.secret, conn.secret))
+          if (!id || id.gatewayId !== conn.gatewayId || !safeSecretEqual(id.secret, conn.secret)) {
             conn.fronted.delete(botId);
+            conn.frontedRevs.delete(botId);
+            conn.fencedBots.delete(botId);
+          }
         }
       }
       for (const k of Object.keys(config.secrets))
@@ -730,7 +1162,7 @@ function peekPayload(token) {
 }
 
 // src/read-cursor.ts
-import { randomBytes } from "crypto";
+import { randomBytes as randomBytes2 } from "crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -919,7 +1351,7 @@ function persistCursor(file, cursor, warn, fsOps) {
   }
   const renameFn = fsOps?.renameSync ?? renameSync;
   const copyFn = fsOps?.copyFileSync ?? copyFileSync;
-  const tmp = `${file}.${process.pid}.${Date.now()}.${++tmpCounter}.${randomBytes(4).toString("hex")}.tmp`;
+  const tmp = `${file}.${process.pid}.${Date.now()}.${++tmpCounter}.${randomBytes2(4).toString("hex")}.tmp`;
   try {
     writeFileSync(tmp, JSON.stringify(payloadObj), { mode: 384, flag: "wx" });
     if (process.platform !== "win32") {
@@ -1121,35 +1553,75 @@ function ingestAgentsChatFrame(id, frame, deps) {
 
 // src/heartbeat.ts
 var WS_CONNECTING = 0;
-var WS_OPEN = 1;
+var WS_OPEN2 = 1;
 var WS_CLOSING = 2;
 var WS_CLOSED = 3;
+var MAX_TIMER_MS = 2147483647;
+var DEFAULT_STALL_MARGIN_MS = 7500;
+function clampPositiveMs(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.max(1, Math.min(Math.floor(value), MAX_TIMER_MS)) : fallback;
+}
+function defaultMonotonicNow() {
+  return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Number.NaN;
+}
 
 class HeartbeatMonitor {
-  deps;
   lastPong;
+  lastTickAt;
+  lastMonotonicAt;
   timer = null;
+  wakeProbeTimer = null;
+  wakeProbeDeadline = null;
   connectingSince = null;
+  connectingWakeGraceUsed = false;
   reconnecting = false;
+  deps;
+  monotonicNow;
+  onWakeProbe;
   pingInterval;
   pongTimeout;
   connectTimeout;
-  constructor(deps, pingInterval = 30000, pongTimeout = 90000, connectTimeout = 30000) {
+  appNapGraceMs;
+  stalledTickMs;
+  constructor(deps, pingInterval = 30000, pongTimeout = 90000, connectTimeout = 30000, options) {
     this.deps = deps;
-    this.pingInterval = Number.isFinite(pingInterval) && pingInterval > 0 ? Math.max(1, Math.min(Math.floor(pingInterval), 2147483647)) : 30000;
-    this.pongTimeout = Number.isFinite(pongTimeout) && pongTimeout > 0 ? Math.max(1, Math.min(Math.floor(pongTimeout), 2147483647)) : 90000;
-    this.connectTimeout = Number.isFinite(connectTimeout) && connectTimeout > 0 ? Math.max(1, Math.min(Math.floor(connectTimeout), 2147483647)) : 30000;
-    this.lastPong = Date.now();
+    this.pingInterval = clampPositiveMs(pingInterval, 30000);
+    this.pongTimeout = clampPositiveMs(pongTimeout, 90000);
+    this.connectTimeout = clampPositiveMs(connectTimeout, 30000);
+    const graceRaw = options?.appNapGraceMs;
+    this.appNapGraceMs = typeof graceRaw === "number" && Number.isFinite(graceRaw) && graceRaw > 0 ? Math.max(1, Math.min(Math.floor(graceRaw), MAX_TIMER_MS)) : 0;
+    const defaultStall = Math.min(MAX_TIMER_MS, this.pingInterval + DEFAULT_STALL_MARGIN_MS);
+    this.stalledTickMs = this.appNapGraceMs > 0 ? clampPositiveMs(options?.stalledTickMs, defaultStall) : 0;
+    this.monotonicNow = options?.monotonicNow ?? defaultMonotonicNow;
+    this.onWakeProbe = options?.onWakeProbe;
+    const now = Date.now();
+    this.lastPong = now;
+    this.lastTickAt = now;
+    this.lastMonotonicAt = this.appNapGraceMs > 0 ? this.readMonotonic() : null;
+  }
+  get isWakeProbeActive() {
+    return this.wakeProbeDeadline !== null;
   }
   receivedPong() {
-    this.lastPong = Date.now();
+    const now = Date.now();
+    this.lastPong = now;
+    this.lastTickAt = now;
+    if (this.appNapGraceMs > 0) {
+      this.lastMonotonicAt = this.readMonotonic();
+    }
     this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
     this.reconnecting = false;
+    this.clearWakeProbe();
   }
   start() {
     this.stop();
-    this.lastPong = Date.now();
+    const now = Date.now();
+    this.lastPong = now;
+    this.lastTickAt = now;
+    this.lastMonotonicAt = this.appNapGraceMs > 0 ? this.readMonotonic() : null;
     this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
     this.reconnecting = false;
     this.timer = setInterval(() => this.tick(), this.pingInterval);
     this.timer?.unref?.();
@@ -1159,9 +1631,52 @@ class HeartbeatMonitor {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.clearWakeProbe();
   }
   resetReconnecting() {
     this.reconnecting = false;
+  }
+  notifySystemWake() {
+    if (this.appNapGraceMs <= 0 || this.reconnecting)
+      return false;
+    let state;
+    try {
+      state = this.deps.getReadyState();
+    } catch {
+      this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
+      this.safeReconnect("readyState failed");
+      return false;
+    }
+    const now = Date.now();
+    this.lastTickAt = now;
+    this.lastMonotonicAt = this.readMonotonic();
+    if (state === WS_OPEN2) {
+      if (this.wakeProbeDeadline !== null)
+        return false;
+      this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
+      this.armWakeProbe(now, "system_wake");
+      try {
+        this.deps.sendPing();
+      } catch {
+        this.safeReconnect("ping send failed");
+        return false;
+      }
+      return true;
+    }
+    if (state === WS_CONNECTING) {
+      if (!this.connectingWakeGraceUsed) {
+        const remaining = Math.min(this.appNapGraceMs, this.connectTimeout);
+        this.connectingSince = now - Math.max(0, this.connectTimeout - remaining);
+        this.connectingWakeGraceUsed = true;
+      }
+      return false;
+    }
+    this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
+    this.safeReconnect(state === WS_CLOSING ? "stuck closing" : "closed");
+    return false;
   }
   tick() {
     let state;
@@ -1169,18 +1684,53 @@ class HeartbeatMonitor {
       state = this.deps.getReadyState();
     } catch {
       this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
       this.safeReconnect("readyState failed");
       return;
     }
     const now = Date.now();
-    if (state === WS_OPEN) {
+    const mono = this.appNapGraceMs > 0 ? this.readMonotonic() : null;
+    const stallReason = this.detectStallReason(now, mono);
+    this.lastTickAt = now;
+    if (this.appNapGraceMs > 0) {
+      this.lastMonotonicAt = mono;
+    }
+    if (state === WS_OPEN2) {
       this.connectingSince = null;
+      this.connectingWakeGraceUsed = false;
       if (this.lastPong > now) {
         this.lastPong = now;
       }
+      if (this.wakeProbeDeadline !== null) {
+        if (this.wakeProbeDeadline - now > this.appNapGraceMs) {
+          this.wakeProbeDeadline = now + this.appNapGraceMs;
+        }
+        if (now >= this.wakeProbeDeadline) {
+          this.safeReconnect("wake probe timeout");
+          return;
+        }
+        try {
+          this.deps.sendPing();
+        } catch {
+          this.safeReconnect("ping send failed");
+        }
+        return;
+      }
       if (now - this.lastPong > this.pongTimeout) {
+        if (this.appNapGraceMs > 0 && stallReason !== null && !this.reconnecting) {
+          this.armWakeProbe(now, stallReason);
+          try {
+            this.deps.sendPing();
+          } catch {
+            this.safeReconnect("ping send failed");
+          }
+          return;
+        }
         this.safeReconnect("pong timeout");
         return;
+      }
+      if (this.appNapGraceMs > 0 && stallReason === "clock_jump" && !this.reconnecting) {
+        this.armWakeProbe(now, "clock_jump");
       }
       try {
         this.deps.sendPing();
@@ -1189,19 +1739,79 @@ class HeartbeatMonitor {
       }
       return;
     }
+    this.clearWakeProbe();
     if (state === WS_CONNECTING) {
       if (this.connectingSince === null || this.connectingSince > now) {
         this.connectingSince = now;
+        this.connectingWakeGraceUsed = false;
       } else if (now - this.connectingSince > this.connectTimeout) {
+        if (this.appNapGraceMs > 0 && stallReason !== null && !this.connectingWakeGraceUsed && !this.reconnecting) {
+          const remaining = Math.min(this.appNapGraceMs, this.connectTimeout);
+          this.connectingSince = now - Math.max(0, this.connectTimeout - remaining);
+          this.connectingWakeGraceUsed = true;
+          return;
+        }
         this.connectingSince = null;
+        this.connectingWakeGraceUsed = false;
         this.safeReconnect("connect timeout");
       }
       return;
     }
     this.connectingSince = null;
+    this.connectingWakeGraceUsed = false;
     this.safeReconnect(state === WS_CLOSING ? "stuck closing" : "closed");
   }
+  readMonotonic() {
+    try {
+      const value = this.monotonicNow();
+      return typeof value === "number" && Number.isFinite(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  detectStallReason(now, mono) {
+    if (this.appNapGraceMs <= 0 || this.stalledTickMs <= 0)
+      return null;
+    const wallDelta = now - this.lastTickAt;
+    if (mono !== null && this.lastMonotonicAt !== null) {
+      const monoDelta = mono - this.lastMonotonicAt;
+      if (wallDelta - monoDelta >= this.stalledTickMs) {
+        return "clock_jump";
+      }
+      if (monoDelta >= this.stalledTickMs) {
+        return "stalled_tick";
+      }
+    }
+    if (wallDelta >= this.stalledTickMs) {
+      return "stalled_tick";
+    }
+    return null;
+  }
+  armWakeProbe(now, reason) {
+    this.clearWakeProbe();
+    const deadline = now + this.appNapGraceMs;
+    this.wakeProbeDeadline = deadline;
+    if (this.timer !== null) {
+      const delayMs = Math.min(MAX_TIMER_MS, this.appNapGraceMs + 1);
+      this.wakeProbeTimer = setTimeout(() => {
+        this.wakeProbeTimer = null;
+        this.tick();
+      }, delayMs);
+      this.wakeProbeTimer?.unref?.();
+    }
+    try {
+      this.onWakeProbe?.(reason, deadline);
+    } catch {}
+  }
+  clearWakeProbe() {
+    this.wakeProbeDeadline = null;
+    if (this.wakeProbeTimer) {
+      clearTimeout(this.wakeProbeTimer);
+      this.wakeProbeTimer = null;
+    }
+  }
   safeReconnect(reason) {
+    this.clearWakeProbe();
     if (this.reconnecting)
       return;
     this.reconnecting = true;
@@ -1538,6 +2148,7 @@ async function main() {
   const HB_PING_MS = clampTimerMs(process.env.AGENTSCHAT_CONNECTOR_PING_MS, 15000, 5000);
   const HB_PONG_MS = clampTimerMs(process.env.AGENTSCHAT_CONNECTOR_PONG_TIMEOUT_MS, 45000, Math.min(2147483647, HB_PING_MS + 5000));
   const HB_CONNECT_MS = clampTimerMs(process.env.AGENTSCHAT_CONNECTOR_CONNECT_TIMEOUT_MS, 30000, 5000);
+  const HB_WAKE_GRACE_MS = clampTimerMs(process.env.AGENTSCHAT_CONNECTOR_WAKE_GRACE_MS, 1e4, 1000);
   const HTTP_TIMEOUT_MS = clampTimerMs(process.env.AGENTSCHAT_CONNECTOR_HTTP_TIMEOUT_MS, 1e4, 2000);
   function stopHeartbeat(botId) {
     const hb = heartbeatsByBot.get(botId);
@@ -1726,7 +2337,13 @@ async function main() {
         scheduleReconnect(id, 500);
       },
       getReadyState: () => ws.readyState ?? WS_CLOSED
-    }, HB_PING_MS, HB_PONG_MS, HB_CONNECT_MS);
+    }, HB_PING_MS, HB_PONG_MS, HB_CONNECT_MS, {
+      appNapGraceMs: HB_WAKE_GRACE_MS,
+      stalledTickMs: Math.min(2147483647, HB_PING_MS + 7500),
+      onWakeProbe: (reason) => {
+        log(`agentschat WS wake probe for ${id.botId} (${reason}); waiting ${HB_WAKE_GRACE_MS}ms for pong`);
+      }
+    });
     heartbeatsByBot.set(id.botId, hb);
     hb.start();
     ws.on("open", () => {

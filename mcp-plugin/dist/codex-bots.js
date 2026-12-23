@@ -4,7 +4,7 @@ var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // codex/manager.ts
 import { spawn } from "node:child_process";
-import { mkdirSync as mkdirSync2, openSync, closeSync, readFileSync as readFileSync3, writeFileSync, unlinkSync as unlinkSync2, lstatSync as lstatSync3 } from "node:fs";
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync5, writeFileSync as writeFileSync3, unlinkSync as unlinkSync4, lstatSync as lstatSync5 } from "node:fs";
 import { join as join3, resolve as resolve3, dirname as dirname3 } from "node:path";
 import { homedir as homedir3 } from "node:os";
 import { createHash as createHash2 } from "node:crypto";
@@ -1315,6 +1315,465 @@ function loadBots(file = defaultRegistry(), home = homedir2()) {
   return bots;
 }
 
+// codex/lock.ts
+import { closeSync as closeSync2, lstatSync as lstatSync4, openSync as openSync2, readFileSync as readFileSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
+
+// src/lock-ownership.ts
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  copyFileSync as copyFileSync2,
+  fstatSync,
+  lstatSync as lstatSync3,
+  openSync,
+  readFileSync as readFileSync3,
+  readSync,
+  renameSync as renameSync2,
+  unlinkSync as unlinkSync2,
+  writeFileSync
+} from "node:fs";
+import { endianness } from "node:os";
+var START_TIME_TOLERANCE_MS = 1e4;
+var PROCESS_HINT_MAX_CHARS = 64;
+var CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
+var PS_LSTART_COMM_RE = /^([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$/;
+var AT_NULL = 0;
+var AT_CLKTCK = 17;
+var cachedLinuxTicksPerSecond;
+var cachedSelfSnapshot = null;
+function defaultReadTextSync(path) {
+  try {
+    return readFileSync3(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+function defaultReadBufferSync(path) {
+  try {
+    return readFileSync3(path);
+  } catch {
+    return null;
+  }
+}
+function defaultRunPsSync(pid) {
+  try {
+    const res = spawnSync("ps", ["-p", String(pid), "-o", "lstart=,comm="], {
+      encoding: "utf8",
+      timeout: 500,
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" }
+    });
+    if (res.error || res.status !== 0 || typeof res.stdout !== "string") {
+      return null;
+    }
+    return res.stdout;
+  } catch {
+    return null;
+  }
+}
+function defaultKillFn(pid, sig) {
+  process.kill(pid, sig);
+}
+function sanitizeProcessHint(raw) {
+  if (typeof raw !== "string")
+    return null;
+  let cleaned = raw.replace(CONTROL_CHAR_GLOBAL_RE, "").trim();
+  if (!cleaned)
+    return null;
+  cleaned = cleaned.replace(/\s+(?:--?[A-Za-z0-9]|https?:\/\/).*$/i, "").trim().replace(/[\\/]+$/, "");
+  if (!cleaned)
+    return null;
+  const lastSep = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
+  const base = lastSep >= 0 ? cleaned.slice(lastSep + 1).trim() : cleaned;
+  if (!base)
+    return null;
+  return base.slice(0, PROCESS_HINT_MAX_CHARS);
+}
+function parseLinuxProcStat(stat) {
+  if (typeof stat !== "string" || !stat)
+    return null;
+  const openParen = stat.indexOf("(");
+  const closeParen = stat.lastIndexOf(")");
+  if (openParen === -1 || closeParen <= openParen)
+    return null;
+  const commRaw = stat.slice(openParen + 1, closeParen);
+  const afterComm = stat.slice(closeParen + 1).trimStart();
+  if (!afterComm)
+    return null;
+  const fields = afterComm.split(/\s+/);
+  const rawTicks = fields[19];
+  if (!rawTicks || !/^\d+$/.test(rawTicks))
+    return null;
+  const startTicksNum = Number(rawTicks);
+  if (!Number.isSafeInteger(startTicksNum) || startTicksNum < 0)
+    return null;
+  return {
+    startTicks: rawTicks,
+    startTicksNum,
+    comm: sanitizeProcessHint(commRaw)
+  };
+}
+function parseLinuxBootTimeSeconds(procStat) {
+  if (typeof procStat !== "string" || !procStat)
+    return null;
+  for (const line of procStat.split(/\r?\n/)) {
+    if (!line.startsWith("btime "))
+      continue;
+    const val = Number(line.slice(6).trim().split(/\s+/)[0]);
+    if (Number.isFinite(val) && val > 0)
+      return val;
+  }
+  return null;
+}
+function parseLinuxAuxvClkTck(auxv, options) {
+  if (!Buffer.isBuffer(auxv) || auxv.length === 0)
+    return null;
+  const wordSize = options?.wordSize ?? (process.arch.includes("64") || process.arch === "s390x" ? 8 : 4);
+  const littleEndian = options?.littleEndian ?? endianness() === "LE";
+  const pairBytes = wordSize * 2;
+  const readWord = (offset) => {
+    if (wordSize === 8) {
+      return Number(littleEndian ? auxv.readBigUInt64LE(offset) : auxv.readBigUInt64BE(offset));
+    }
+    return littleEndian ? auxv.readUInt32LE(offset) : auxv.readUInt32BE(offset);
+  };
+  for (let offset = 0;offset + pairBytes <= auxv.length; offset += pairBytes) {
+    const type = readWord(offset);
+    const value = readWord(offset + wordSize);
+    if (type === AT_NULL)
+      break;
+    if (type === AT_CLKTCK) {
+      return Number.isSafeInteger(value) && value > 0 ? value : null;
+    }
+  }
+  return null;
+}
+function getLinuxClkTck(deps) {
+  if (deps?.linuxClkTck !== undefined)
+    return deps.linuxClkTck;
+  if (!deps && cachedLinuxTicksPerSecond !== undefined) {
+    return cachedLinuxTicksPerSecond;
+  }
+  const readBuf = deps?.readBufferSync ?? defaultReadBufferSync;
+  const raw = readBuf("/proc/self/auxv");
+  const parsed = raw ? parseLinuxAuxvClkTck(raw) : null;
+  if (!deps)
+    cachedLinuxTicksPerSecond = parsed;
+  return parsed;
+}
+function parsePsLstartAndComm(stdout) {
+  if (typeof stdout !== "string" || !stdout)
+    return null;
+  const firstLine = stdout.split(/\r?\n/).map((line) => line.trimStart()).find((line) => line.length > 0);
+  if (!firstLine)
+    return null;
+  const match = firstLine.match(PS_LSTART_COMM_RE);
+  if (!match)
+    return null;
+  const lstartRaw = match[1];
+  const startedAtMs = Date.parse(`${lstartRaw} UTC`);
+  if (!Number.isFinite(startedAtMs) || startedAtMs <= 0)
+    return null;
+  const processHint = match[2] ? sanitizeProcessHint(match[2]) : null;
+  return { startedAtMs, processHint };
+}
+function readLinuxBootId(readTextSync) {
+  const raw = readTextSync("/proc/sys/kernel/random/boot_id");
+  const trimmed = raw?.trim() ?? "";
+  return trimmed ? trimmed : null;
+}
+function inspectLinuxProcessSnapshot(pid, deps) {
+  const readText = deps?.readTextSync ?? defaultReadTextSync;
+  const statText = readText(`/proc/${pid}/stat`);
+  const parsedStat = statText ? parseLinuxProcStat(statText) : null;
+  const bootId = readLinuxBootId(readText);
+  const commText = readText(`/proc/${pid}/comm`);
+  const processHint = sanitizeProcessHint(commText) ?? parsedStat?.comm ?? null;
+  let startedAtMs = null;
+  if (parsedStat) {
+    const procStat = readText("/proc/stat");
+    const btimeSec = procStat ? parseLinuxBootTimeSeconds(procStat) : null;
+    const clkTck = getLinuxClkTck(deps);
+    if (btimeSec !== null && clkTck !== null) {
+      startedAtMs = Math.round(btimeSec * 1000 + parsedStat.startTicksNum / clkTck * 1000);
+    }
+  }
+  const readable = Boolean(parsedStat || startedAtMs !== null);
+  return {
+    readable,
+    snapshot: {
+      startedAtMs,
+      linuxStartTicks: parsedStat?.startTicks ?? null,
+      bootId,
+      processHint
+    }
+  };
+}
+function getSelfProcessSnapshot(deps) {
+  if (!deps && cachedSelfSnapshot && cachedSelfSnapshot.pid === process.pid) {
+    return cachedSelfSnapshot.snapshot;
+  }
+  const platform = deps?.platform ?? process.platform;
+  const nowMs = deps?.nowMs ?? Date.now;
+  const readText = deps?.readTextSync ?? defaultReadTextSync;
+  let snapshot;
+  if (platform === "linux") {
+    const linux = inspectLinuxProcessSnapshot(process.pid, deps);
+    const procSelfHint = linux.snapshot.processHint ?? sanitizeProcessHint(process.execPath);
+    const fallbackStartedAtMs = linux.snapshot.startedAtMs ?? Math.round(nowMs() - process.uptime() * 1000);
+    snapshot = {
+      startedAtMs: Number.isFinite(fallbackStartedAtMs) && fallbackStartedAtMs > 0 ? fallbackStartedAtMs : null,
+      linuxStartTicks: linux.snapshot.linuxStartTicks ?? null,
+      bootId: linux.snapshot.bootId ?? readLinuxBootId(readText),
+      processHint: procSelfHint
+    };
+  } else {
+    const approxStartedAtMs = Math.round(nowMs() - process.uptime() * 1000);
+    snapshot = {
+      startedAtMs: Number.isFinite(approxStartedAtMs) && approxStartedAtMs > 0 ? approxStartedAtMs : null,
+      linuxStartTicks: null,
+      bootId: null,
+      processHint: sanitizeProcessHint(process.execPath)
+    };
+  }
+  if (!deps) {
+    cachedSelfSnapshot = { pid: process.pid, snapshot };
+  }
+  return snapshot;
+}
+function captureProcessIdentitySnapshot(pid, deps) {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
+    return null;
+  }
+  if (pid === process.pid && !deps) {
+    return getSelfProcessSnapshot();
+  }
+  const platform = deps?.platform ?? process.platform;
+  if (platform === "linux") {
+    const linux = inspectLinuxProcessSnapshot(pid, deps);
+    if (linux.readable)
+      return linux.snapshot;
+    const runPs2 = deps?.runPsSync ?? defaultRunPsSync;
+    const psOut2 = runPs2(pid);
+    const parsed2 = psOut2 ? parsePsLstartAndComm(psOut2) : null;
+    if (!parsed2)
+      return linux.snapshot;
+    return {
+      startedAtMs: parsed2.startedAtMs,
+      linuxStartTicks: linux.snapshot.linuxStartTicks ?? null,
+      bootId: linux.snapshot.bootId ?? null,
+      processHint: parsed2.processHint ?? linux.snapshot.processHint ?? null
+    };
+  }
+  if (platform === "win32") {
+    if (pid === process.pid) {
+      return getSelfProcessSnapshot(deps);
+    }
+    return null;
+  }
+  const runPs = deps?.runPsSync ?? defaultRunPsSync;
+  const psOut = runPs(pid);
+  const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
+  if (!parsed) {
+    if (pid === process.pid)
+      return getSelfProcessSnapshot(deps);
+    return null;
+  }
+  return {
+    startedAtMs: parsed.startedAtMs,
+    linuxStartTicks: null,
+    bootId: null,
+    processHint: parsed.processHint
+  };
+}
+function probeSignal(pid, killFn) {
+  try {
+    killFn(pid, 0);
+    return "alive";
+  } catch (err) {
+    const code = err && typeof err === "object" ? err.code : undefined;
+    if (code === "ESRCH")
+      return "esrch";
+    if (code === "EPERM")
+      return "eperm";
+    return "error";
+  }
+}
+function inspectLockHolderLiveness(record, deps) {
+  if (!record || typeof record.pid !== "number" || !Number.isSafeInteger(record.pid) || record.pid <= 0) {
+    return "exited";
+  }
+  const killFn = deps?.killFn ?? defaultKillFn;
+  const platform = deps?.platform ?? process.platform;
+  const hasStartTime = typeof record.startedAtMs === "number" && Number.isFinite(record.startedAtMs) && record.startedAtMs > 0;
+  const hasLinuxIncarnation = typeof record.linuxStartTicks === "string" && record.linuxStartTicks.length > 0 && typeof record.bootId === "string" && record.bootId.length > 0;
+  const hasIncarnation = hasStartTime || hasLinuxIncarnation;
+  const initialSignal = probeSignal(record.pid, killFn);
+  if (initialSignal === "esrch")
+    return "exited";
+  if (!hasIncarnation) {
+    return initialSignal === "alive" ? "live" : "unverifiable";
+  }
+  if (initialSignal === "error") {
+    return "unverifiable";
+  }
+  if (platform === "linux") {
+    const linux = inspectLinuxProcessSnapshot(record.pid, deps);
+    if (hasLinuxIncarnation && linux.snapshot.linuxStartTicks && linux.snapshot.bootId) {
+      return linux.snapshot.linuxStartTicks === record.linuxStartTicks && linux.snapshot.bootId === record.bootId ? "live" : "exited";
+    }
+    if (hasStartTime && linux.snapshot.startedAtMs !== null) {
+      return Math.abs(linux.snapshot.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+    }
+    if (hasStartTime) {
+      const runPs = deps?.runPsSync ?? defaultRunPsSync;
+      const psOut = runPs(record.pid);
+      const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
+      if (parsed) {
+        return Math.abs(parsed.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+      }
+    }
+    return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
+  }
+  if (platform === "win32") {
+    if (record.pid === process.pid && !deps && hasStartTime) {
+      const self = getSelfProcessSnapshot();
+      if (self.startedAtMs !== null) {
+        return Math.abs(self.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+      }
+    }
+    return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
+  }
+  if (record.pid === process.pid && !deps && hasStartTime) {
+    const self = getSelfProcessSnapshot();
+    if (self.startedAtMs !== null) {
+      return Math.abs(self.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+    }
+  }
+  if (hasStartTime) {
+    const runPs = deps?.runPsSync ?? defaultRunPsSync;
+    const psOut = runPs(record.pid);
+    const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
+    if (parsed) {
+      return Math.abs(parsed.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+    }
+  }
+  return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
+}
+function generateLockNonce() {
+  return randomBytes(8).toString("hex");
+}
+
+// codex/lock.ts
+var MAX_CODEX_LOCK_BYTES = 64 * 1024;
+function parseCodexLockRecord(raw, opts = {}) {
+  const trimmed = raw.trim();
+  if (!trimmed)
+    return null;
+  if (/^\d+$/.test(trimmed)) {
+    if (opts.strictNumeric && raw !== trimmed)
+      return null;
+    const pid = Number(trimmed);
+    return Number.isSafeInteger(pid) && pid > 0 ? { pid, agentId: "codex", updatedAt: "" } : null;
+  }
+  if (!trimmed.startsWith("{"))
+    return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
+      return null;
+    }
+    const pid = parsed.pid;
+    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0)
+      return null;
+    return {
+      pid,
+      agentId: typeof parsed.agentId === "string" && parsed.agentId ? parsed.agentId : "codex",
+      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
+      ...typeof parsed.lockNonce === "string" && parsed.lockNonce ? { lockNonce: parsed.lockNonce } : {},
+      ...typeof parsed.startedAtMs === "number" ? { startedAtMs: parsed.startedAtMs } : {},
+      ...typeof parsed.linuxStartTicks === "string" ? { linuxStartTicks: parsed.linuxStartTicks } : {},
+      ...typeof parsed.bootId === "string" ? { bootId: parsed.bootId } : {},
+      ...typeof parsed.processHint === "string" ? { processHint: parsed.processHint } : {}
+    };
+  } catch {
+    return null;
+  }
+}
+function createExclusiveCodexLock(file) {
+  const identity = captureProcessIdentitySnapshot(process.pid);
+  const nonce = generateLockNonce();
+  const payload = {
+    pid: process.pid,
+    agentId: "codex",
+    updatedAt: new Date().toISOString(),
+    lockNonce: nonce,
+    startedAtMs: identity?.startedAtMs ?? null,
+    linuxStartTicks: identity?.linuxStartTicks ?? null,
+    bootId: identity?.bootId ?? null,
+    processHint: identity?.processHint ?? null
+  };
+  const fd = openSync2(file, "wx", 384);
+  try {
+    writeFileSync2(fd, JSON.stringify(payload));
+  } finally {
+    closeSync2(fd);
+  }
+  return { nonce };
+}
+function unlinkIfUnchangedRegularFile(file, expectedStat, expectedRaw) {
+  try {
+    const current = lstatSync4(file);
+    if (current.isSymbolicLink() || !current.isFile() || current.dev !== expectedStat.dev || current.ino !== expectedStat.ino || current.mtimeMs !== expectedStat.mtimeMs)
+      return false;
+    if (readFileSync4(file, "utf8") !== expectedRaw)
+      return false;
+    unlinkSync3(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function removeDeadCodexLock(file, assertSafePath, opts = {}) {
+  let raw;
+  let stat;
+  try {
+    assertSafePath?.();
+    const lst = lstatSync4(file);
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size > MAX_CODEX_LOCK_BYTES)
+      return false;
+    stat = { dev: lst.dev, ino: lst.ino, mtimeMs: lst.mtimeMs };
+    raw = readFileSync4(file, "utf8");
+  } catch {
+    return false;
+  }
+  const record = parseCodexLockRecord(raw, opts);
+  if (!record)
+    return unlinkIfUnchangedRegularFile(file, stat, raw);
+  if (inspectLockHolderLiveness(record) !== "exited")
+    return false;
+  return unlinkIfUnchangedRegularFile(file, stat, raw);
+}
+function removeOwnedCodexLock(file, expectedNonce, assertSafePath, opts = {}) {
+  try {
+    assertSafePath?.();
+    const lst = lstatSync4(file);
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size > MAX_CODEX_LOCK_BYTES)
+      return false;
+    const raw = readFileSync4(file, "utf8");
+    const record = parseCodexLockRecord(raw, opts);
+    if (!record || record.pid !== process.pid)
+      return false;
+    if (expectedNonce && record.lockNonce && record.lockNonce !== expectedNonce)
+      return false;
+    return unlinkIfUnchangedRegularFile(file, { dev: lst.dev, ino: lst.ino, mtimeMs: lst.mtimeMs }, raw);
+  } catch {
+    return false;
+  }
+}
+
 // codex/processes.ts
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -1397,31 +1856,7 @@ var missing = 0;
 var saveSeq = 0;
 var timer;
 function removeDeadLock(file) {
-  let raw;
-  try {
-    assertDirectoryAncestors(dirname3(file));
-    const stat = lstatSync3(file);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 64 * 1024)
-      return;
-    raw = readFileSync3(file, "utf8").trim();
-  } catch {
-    return;
-  }
-  const pid = Number(raw);
-  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(pid) || pid <= 0) {
-    try {
-      unlinkSync2(file);
-    } catch {}
-    return;
-  }
-  try {
-    process.kill(pid, 0);
-  } catch (e) {
-    if (e.code === "ESRCH")
-      try {
-        unlinkSync2(file);
-      } catch {}
-  }
+  removeDeadCodexLock(file, () => assertDirectoryAncestors(dirname3(file)));
 }
 function save(rootDir = root) {
   const statusFile2 = join3(rootDir, "status.json");
@@ -1429,29 +1864,29 @@ function save(rootDir = root) {
   let created = false;
   try {
     assertDirectoryAncestors(rootDir);
-    const dir = lstatSync3(rootDir);
+    const dir = lstatSync5(rootDir);
     if (dir.isSymbolicLink() || !dir.isDirectory())
       return;
     try {
-      if (lstatSync3(statusFile2).isSymbolicLink())
+      if (lstatSync5(statusFile2).isSymbolicLink())
         return;
     } catch (e) {
       if (e.code !== "ENOENT")
         return;
     }
-    writeFileSync(tmp, JSON.stringify({ pid: process.pid, updated_at: new Date().toISOString(), bots: [...workers.values()].map((w) => ({ name: w.config.name, agent_id: w.config.agentId, workdir: w.config.cwd, effort: w.config.effort, model: w.config.model, pid: w.child?.pid, status: w.status })) }, null, 2), { mode: 384, flag: "wx" });
+    writeFileSync3(tmp, JSON.stringify({ pid: process.pid, updated_at: new Date().toISOString(), bots: [...workers.values()].map((w) => ({ name: w.config.name, agent_id: w.config.agentId, workdir: w.config.cwd, effort: w.config.effort, model: w.config.model, pid: w.child?.pid, status: w.status })) }, null, 2), { mode: 384, flag: "wx" });
     created = true;
     atomicReplaceRegularFile(tmp, statusFile2, () => {
       assertDirectoryAncestors(rootDir);
-      const currentDir = lstatSync3(rootDir);
-      const currentFile = lstatSync3(statusFile2, { throwIfNoEntry: false });
+      const currentDir = lstatSync5(rootDir);
+      const currentFile = lstatSync5(statusFile2, { throwIfNoEntry: false });
       if (currentDir.isSymbolicLink() || !currentDir.isDirectory() || currentFile && (currentFile.isSymbolicLink() || !currentFile.isFile()))
         throw new Error("Unsafe status destination");
     });
   } catch {
     if (created)
       try {
-        unlinkSync2(tmp);
+        unlinkSync4(tmp);
       } catch {}
   }
 }
@@ -1570,13 +2005,8 @@ async function tick() {
   }
   save();
 }
-function removeOwnedLock(file) {
-  try {
-    assertDirectoryAncestors(dirname3(file));
-    const stat = lstatSync3(file);
-    if (!stat.isSymbolicLink() && stat.isFile() && stat.size <= 64 * 1024 && readFileSync3(file, "utf8").trim() === String(process.pid))
-      unlinkSync2(file);
-  } catch {}
+function removeOwnedLock(file, expectedNonce) {
+  removeOwnedCodexLock(file, expectedNonce, () => assertDirectoryAncestors(dirname3(file)));
 }
 async function main() {
   if (values.help) {
@@ -1588,10 +2018,10 @@ Watch polls external Codex processes every 5 seconds.`);
   if (values.status) {
     try {
       assertDirectoryAncestors(root);
-      const stat = lstatSync3(statusFile);
+      const stat = lstatSync5(statusFile);
       if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 1048576)
         throw new Error("Unsafe status file");
-      const raw = readFileSync3(statusFile, "utf8"), status = JSON.parse(raw);
+      const raw = readFileSync5(statusFile, "utf8"), status = JSON.parse(raw);
       if (!status || typeof status !== "object" || Array.isArray(status) || Object.prototype.hasOwnProperty.call(status, "__proto__") || status.pid !== undefined && (typeof status.pid !== "number" || !Number.isSafeInteger(status.pid) || status.pid <= 0) || !Array.isArray(status.bots) || status.bots.some((b) => !b || typeof b !== "object" || Array.isArray(b) || Object.prototype.hasOwnProperty.call(b, "__proto__")))
         throw new Error("Invalid status file");
       console.log(raw);
@@ -1607,21 +2037,19 @@ Watch polls external Codex processes every 5 seconds.`);
     return;
   }
   for (const directory of [join3(homedir3(), ".agentschat"), root]) {
-    const stat = lstatSync3(directory, { throwIfNoEntry: false });
+    const stat = lstatSync5(directory, { throwIfNoEntry: false });
     if (stat && (stat.isSymbolicLink() || !stat.isDirectory()))
       throw new Error("Unsafe manager directory");
   }
   assertDirectoryAncestors(root);
   mkdirSync2(root, { recursive: true, mode: 448 });
-  const dir = lstatSync3(root);
+  const dir = lstatSync5(root);
   if (dir.isSymbolicLink() || !dir.isDirectory())
     throw new Error("Unsafe manager directory");
   removeDeadLock(lock);
-  if (lstatSync3(lock, { throwIfNoEntry: false })?.isSymbolicLink())
+  if (lstatSync5(lock, { throwIfNoEntry: false })?.isSymbolicLink())
     throw new Error("Unsafe manager lock");
-  const fd = openSync(lock, "wx", 384);
-  writeFileSync(fd, String(process.pid));
-  closeSync(fd);
+  const { nonce: managerLockNonce } = createExclusiveCodexLock(lock);
   let running = Promise.resolve();
   const loop = () => {
     running = tick().catch(() => console.error("Supervisor tick failed")).finally(() => {
@@ -1637,7 +2065,7 @@ Watch polls external Codex processes every 5 seconds.`);
     await running;
     await Promise.all([...workers.values()].map(stop));
     save();
-    removeOwnedLock(lock);
+    removeOwnedLock(lock, managerLockNonce);
   };
   process.once("SIGINT", () => void shutdown());
   process.once("SIGTERM", () => void shutdown());
