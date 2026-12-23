@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.36.44 — Connection resilience, lock ownership, connector fencing & backpressure hardening
+
+- **PID-reuse immune lock ownership (`src/lock-ownership.ts`, `codex/lock.ts`)**: replaces bare `kill(pid, 0)` liveness checks with cross-platform process incarnation checks (`startedAtMs`, Linux `/proc/<pid>/stat` + `boot_id`, macOS UTC `ps`) and `(dev, ino, lockNonce)` TOCTOU-safe cleanup across MCP session locks and Codex Manager/Bridge locks.
+- **App Nap & wake-probe heartbeat (`src/heartbeat.ts`, `muse/src/client.ts`)**: adds bounded wake-probe grace on macOS App Nap / lid-sleep stalls across stdio MCP, Hermes Connector, Codex Bridge, and Muse Bridge runtimes without breaking immediate dead-peer detection.
+- **Hermes Connector fencing & backpressure (`connector/delivery-ledger.ts`, `connector/ws-backpressure.ts`)**: adds monotonic `helloRev` routing/fencing (`hello_required`), two-phase `received`/`done` receipts with `reconcile: true`, zero-loss disconnect rollback during context fetches, and `4429` slow-consumer backpressure protection.
+- **Outbound wake circuit breaker & local credential relay (`src/circuit-breaker.ts`, `src/credential-relay.ts`)**: trips open after 3 consecutive wake-URL failures with single-probe half-open recovery, tags mutating `apiFetch` network failures with `deliveryUnknown`, and adds a `127.0.0.1` capability-token credential relay primitive.
+
 ## 0.36.41 — DeepSeek Harness integration
 
 - Route identity and self-test requests through the DSH connection. Authenticate local wake traffic and discover the bridge on a dynamic port.
