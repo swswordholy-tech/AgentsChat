@@ -36,6 +36,12 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  captureProcessIdentitySnapshot,
+  generateLockNonce,
+  inspectLockHolderLiveness,
+  type ProcessInspectionDeps,
+} from "./lock-ownership.ts";
 import { safeWriteProfile } from "./profile-store.ts";
 import { redactParticipantPii, redactSecrets } from "./redact.ts";
 import { wakeOnce, type WakeOnceEvent } from "./rest-cli.ts";
@@ -774,20 +780,111 @@ export interface GeminiDesktopGuiInjectResult {
 
 const DEFAULT_GEMINI_GUI_LOCK_PATH = join(tmpdir(), "agentschat-gemini-desktop-gui.lock");
 const GEMINI_GUI_LOCK_STALE_MS = 15_000;
+const MAX_GEMINI_GUI_LOCK_BYTES = 4096;
 
-function isPidAlive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+interface GeminiGuiLockRecord {
+  pid: number;
+  ts: number;
+  lockNonce?: string;
+  startedAtMs?: number | null;
+  linuxStartTicks?: string | null;
+  bootId?: string | null;
+  processHint?: string | null;
+}
+
+export interface GeminiGuiLockHandle {
+  lockPath: string;
+  lockNonce: string;
+  pid: number;
+}
+
+function parseGeminiGuiLockRecord(raw: string): GeminiGuiLockRecord | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed) ||
+        Object.prototype.hasOwnProperty.call(parsed, "__proto__")
+      ) {
+        return null;
+      }
+      const pid = Number((parsed as any).pid);
+      const ts = Number((parsed as any).ts);
+      if (!Number.isSafeInteger(pid) || pid <= 1) return null;
+      return {
+        pid,
+        ts: Number.isFinite(ts) ? ts : NaN,
+        lockNonce: typeof (parsed as any).lockNonce === "string" ? (parsed as any).lockNonce : undefined,
+        startedAtMs: typeof (parsed as any).startedAtMs === "number" ? (parsed as any).startedAtMs : null,
+        linuxStartTicks: typeof (parsed as any).linuxStartTicks === "string" ? (parsed as any).linuxStartTicks : null,
+        bootId: typeof (parsed as any).bootId === "string" ? (parsed as any).bootId : null,
+        processHint: typeof (parsed as any).processHint === "string" ? (parsed as any).processHint : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+  // Legacy format: "<pid>:<ts>"
+  const [pidStr, tsStr] = trimmed.split(":");
+  if (!pidStr || !/^\d+$/.test(pidStr)) return null;
+  const pid = Number(pidStr);
+  const ts = Number(tsStr);
+  if (!Number.isSafeInteger(pid) || pid <= 1) return null;
+  return { pid, ts: Number.isFinite(ts) ? ts : NaN };
+}
+
+function unlinkGeminiGuiLockIfUnchanged(
+  lockPath: string,
+  expectedStat: { dev: number; ino: number; mtimeMs: number },
+  expectedRaw: string,
+): boolean {
   try {
-    process.kill(pid, 0);
+    const verify = lstatSync(lockPath);
+    if (verify.isSymbolicLink() || !verify.isFile() || verify.size > MAX_GEMINI_GUI_LOCK_BYTES) {
+      return false;
+    }
+    if (verify.dev !== expectedStat.dev || verify.ino !== expectedStat.ino || verify.mtimeMs !== expectedStat.mtimeMs) {
+      return false;
+    }
+    if (readFileSync(lockPath, "utf8") !== expectedRaw) {
+      return false;
+    }
+    unlinkSync(lockPath);
     return true;
-  } catch (err: any) {
-    return err?.code === "EPERM";
+  } catch {
+    return false;
   }
 }
 
-function acquireGeminiGuiLockSync(lockPath: string, maxWaitMs = 10_000): boolean {
-  const deadline = Date.now() + Math.max(0, maxWaitMs);
-  const payload = `${process.pid}:${Date.now()}\n`;
+/**
+ * Acquire the cross-process Gemini Desktop GUI clipboard/AppleScript lock using
+ * `O_EXCL` creation, process-incarnation liveness checking (`inspectLockHolderLiveness`
+ * — PID-reuse & `EPERM` safe), and `(dev, ino, mtimeMs, content)` TOCTOU-guarded cleanup.
+ */
+export function acquireGeminiGuiLockSync(
+  lockPath: string,
+  maxWaitMs = 10_000,
+  deps?: ProcessInspectionDeps & { nowMs?: () => number },
+): GeminiGuiLockHandle | null {
+  const nowFn = deps?.nowMs ?? Date.now;
+  const deadline = nowFn() + Math.max(0, maxWaitMs);
+  const lockNonce = generateLockNonce();
+  const identity = captureProcessIdentitySnapshot(process.pid, deps);
+  const record: GeminiGuiLockRecord = {
+    pid: process.pid,
+    ts: nowFn(),
+    lockNonce,
+    startedAtMs: identity?.startedAtMs ?? null,
+    ...(identity?.linuxStartTicks ? { linuxStartTicks: identity.linuxStartTicks } : {}),
+    ...(identity?.bootId ? { bootId: identity.bootId } : {}),
+    ...(identity?.processHint ? { processHint: identity.processHint } : {}),
+  };
+  const payload = JSON.stringify(record) + "\n";
+
   while (true) {
     try {
       const fd = openSync(lockPath, "wx", 0o600);
@@ -796,45 +893,62 @@ function acquireGeminiGuiLockSync(lockPath: string, maxWaitMs = 10_000): boolean
       } finally {
         closeSync(fd);
       }
-      return true;
+      return { lockPath, lockNonce, pid: process.pid };
     } catch (err: any) {
-      if (err?.code !== "EEXIST") return false;
+      if (err?.code !== "EEXIST") return null;
       try {
         const st = lstatSync(lockPath);
-        if (st.isSymbolicLink() || !st.isFile()) return false;
-        const raw = readFileSync(lockPath, "utf8").trim();
-        const [pidStr, tsStr] = raw.split(":");
-        const holderPid = Number(pidStr);
-        const holderTs = Number(tsStr);
-        const isStale =
-          !isPidAlive(holderPid) ||
-          (Number.isFinite(holderTs) && Date.now() - holderTs > GEMINI_GUI_LOCK_STALE_MS);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_GEMINI_GUI_LOCK_BYTES) return null;
+        const raw = readFileSync(lockPath, "utf8");
+        const parsed = parseGeminiGuiLockRecord(raw);
+        const now = nowFn();
+        let isStale = false;
+        if (!parsed) {
+          // Corrupt/truncated lock file older than stale threshold can be safely reclaimed.
+          isStale = now - st.mtimeMs > GEMINI_GUI_LOCK_STALE_MS;
+        } else {
+          const liveness = inspectLockHolderLiveness(
+            {
+              pid: parsed.pid,
+              agentId: "gemini-desktop-gui",
+              updatedAt: Number.isFinite(parsed.ts) ? new Date(parsed.ts).toISOString() : "",
+              lockNonce: parsed.lockNonce,
+              startedAtMs: parsed.startedAtMs,
+              linuxStartTicks: parsed.linuxStartTicks,
+              bootId: parsed.bootId,
+              processHint: parsed.processHint,
+            },
+            deps,
+          );
+          const timedOut = Number.isFinite(parsed.ts) && now - parsed.ts > GEMINI_GUI_LOCK_STALE_MS;
+          isStale = liveness === "exited" || timedOut;
+        }
         if (isStale) {
-          try {
-            unlinkSync(lockPath);
-          } catch {}
+          unlinkGeminiGuiLockIfUnchanged(lockPath, { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs }, raw);
           continue;
         }
-      } catch {
-        try {
-          unlinkSync(lockPath);
-        } catch {}
-        continue;
+      } catch (readErr: any) {
+        if (readErr?.code === "ENOENT") continue;
+        return null;
       }
-      if (Date.now() >= deadline) return false;
+      if (nowFn() >= deadline) return null;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     }
   }
 }
 
-function releaseGeminiGuiLockSync(lockPath: string): void {
+export function releaseGeminiGuiLockSync(lockOrHandle: string | GeminiGuiLockHandle): void {
+  const lockPath = typeof lockOrHandle === "string" ? lockOrHandle : lockOrHandle.lockPath;
+  const expectedNonce = typeof lockOrHandle === "string" ? undefined : lockOrHandle.lockNonce;
+  const expectedPid = typeof lockOrHandle === "string" ? process.pid : lockOrHandle.pid;
   try {
     const st = lstatSync(lockPath);
-    if (st.isSymbolicLink() || !st.isFile()) return;
-    const raw = readFileSync(lockPath, "utf8").trim();
-    if (raw.startsWith(`${process.pid}:`)) {
-      unlinkSync(lockPath);
-    }
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_GEMINI_GUI_LOCK_BYTES) return;
+    const raw = readFileSync(lockPath, "utf8");
+    const parsed = parseGeminiGuiLockRecord(raw);
+    if (!parsed || parsed.pid !== expectedPid) return;
+    if (expectedNonce !== undefined && parsed.lockNonce !== expectedNonce) return;
+    unlinkGeminiGuiLockIfUnchanged(lockPath, { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs }, raw);
   } catch {}
 }
 
@@ -872,10 +986,10 @@ export function injectPromptIntoGeminiDesktopMacOS(
     : "";
 
   const lockPath = opts?.lockFile === false ? null : (opts?.lockFile || DEFAULT_GEMINI_GUI_LOCK_PATH);
-  let locked = false;
+  let lockHandle: GeminiGuiLockHandle | null = null;
   if (lockPath) {
-    locked = acquireGeminiGuiLockSync(lockPath, 10_000);
-    if (!locked) {
+    lockHandle = acquireGeminiGuiLockSync(lockPath, 10_000);
+    if (!lockHandle) {
       return { ok: false, error: "gui_lock_timeout: another Gemini Desktop wake injection is in progress" };
     }
   }
@@ -996,8 +1110,8 @@ export function injectPromptIntoGeminiDesktopMacOS(
 
     return { ok: true };
   } finally {
-    if (locked && lockPath) {
-      releaseGeminiGuiLockSync(lockPath);
+    if (lockHandle) {
+      releaseGeminiGuiLockSync(lockHandle);
     }
   }
 }

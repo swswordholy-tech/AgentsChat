@@ -3983,12 +3983,525 @@ var NON_PROFILE_JSON_FILES = new Set([
 
 // src/gemini-desktop.ts
 import { homedir as homedir4, tmpdir } from "node:os";
-import { basename, dirname as dirname7, isAbsolute as isAbsolute6, join as join8, resolve as resolve7 } from "node:path";
+import { basename, dirname as dirname7, isAbsolute as isAbsolute6, join as join9, resolve as resolve7 } from "node:path";
+
+// src/lock-ownership.ts
+import { spawnSync } from "node:child_process";
+import { randomBytes as randomBytes2 } from "node:crypto";
+import {
+  chmodSync as chmodSync3,
+  closeSync,
+  constants,
+  copyFileSync as copyFileSync2,
+  fstatSync,
+  lstatSync as lstatSync4,
+  openSync,
+  readFileSync as readFileSync5,
+  readSync,
+  renameSync as renameSync3,
+  unlinkSync as unlinkSync3,
+  writeFileSync as writeFileSync3
+} from "node:fs";
+import { endianness } from "node:os";
+import { join as join5 } from "node:path";
+var START_TIME_TOLERANCE_MS = 1e4;
+var PROCESS_HINT_MAX_CHARS = 64;
+var CONTROL_CHAR_GLOBAL_RE2 = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
+var PS_LSTART_COMM_RE = /^([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$/;
+var AT_NULL = 0;
+var AT_CLKTCK = 17;
+var cachedLinuxTicksPerSecond;
+var cachedSelfSnapshot = null;
+function defaultReadTextSync(path) {
+  try {
+    return readFileSync5(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+function defaultReadBufferSync(path) {
+  try {
+    return readFileSync5(path);
+  } catch {
+    return null;
+  }
+}
+function defaultRunPsSync(pid) {
+  try {
+    const res = spawnSync("ps", ["-p", String(pid), "-o", "lstart=,comm="], {
+      encoding: "utf8",
+      timeout: 500,
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" }
+    });
+    if (res.error || res.status !== 0 || typeof res.stdout !== "string") {
+      return null;
+    }
+    return res.stdout;
+  } catch {
+    return null;
+  }
+}
+function defaultKillFn(pid, sig) {
+  process.kill(pid, sig);
+}
+function sanitizeProcessHint(raw) {
+  if (typeof raw !== "string")
+    return null;
+  let cleaned = raw.replace(CONTROL_CHAR_GLOBAL_RE2, "").trim();
+  if (!cleaned)
+    return null;
+  cleaned = cleaned.replace(/\s+(?:--?[A-Za-z0-9]|https?:\/\/).*$/i, "").trim().replace(/[\\/]+$/, "");
+  if (!cleaned)
+    return null;
+  const lastSep = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
+  const base = lastSep >= 0 ? cleaned.slice(lastSep + 1).trim() : cleaned;
+  if (!base)
+    return null;
+  return base.slice(0, PROCESS_HINT_MAX_CHARS);
+}
+function parseLinuxProcStat(stat) {
+  if (typeof stat !== "string" || !stat)
+    return null;
+  const openParen = stat.indexOf("(");
+  const closeParen = stat.lastIndexOf(")");
+  if (openParen === -1 || closeParen <= openParen)
+    return null;
+  const commRaw = stat.slice(openParen + 1, closeParen);
+  const afterComm = stat.slice(closeParen + 1).trimStart();
+  if (!afterComm)
+    return null;
+  const fields = afterComm.split(/\s+/);
+  const rawTicks = fields[19];
+  if (!rawTicks || !/^\d+$/.test(rawTicks))
+    return null;
+  const startTicksNum = Number(rawTicks);
+  if (!Number.isSafeInteger(startTicksNum) || startTicksNum < 0)
+    return null;
+  return {
+    startTicks: rawTicks,
+    startTicksNum,
+    comm: sanitizeProcessHint(commRaw)
+  };
+}
+function parseLinuxBootTimeSeconds(procStat) {
+  if (typeof procStat !== "string" || !procStat)
+    return null;
+  for (const line of procStat.split(/\r?\n/)) {
+    if (!line.startsWith("btime "))
+      continue;
+    const val = Number(line.slice(6).trim().split(/\s+/)[0]);
+    if (Number.isFinite(val) && val > 0)
+      return val;
+  }
+  return null;
+}
+function parseLinuxAuxvClkTck(auxv, options) {
+  if (!Buffer.isBuffer(auxv) || auxv.length === 0)
+    return null;
+  const wordSize = options?.wordSize ?? (process.arch.includes("64") || process.arch === "s390x" ? 8 : 4);
+  const littleEndian = options?.littleEndian ?? endianness() === "LE";
+  const pairBytes = wordSize * 2;
+  const readWord = (offset) => {
+    if (wordSize === 8) {
+      return Number(littleEndian ? auxv.readBigUInt64LE(offset) : auxv.readBigUInt64BE(offset));
+    }
+    return littleEndian ? auxv.readUInt32LE(offset) : auxv.readUInt32BE(offset);
+  };
+  for (let offset = 0;offset + pairBytes <= auxv.length; offset += pairBytes) {
+    const type = readWord(offset);
+    const value = readWord(offset + wordSize);
+    if (type === AT_NULL)
+      break;
+    if (type === AT_CLKTCK) {
+      return Number.isSafeInteger(value) && value > 0 ? value : null;
+    }
+  }
+  return null;
+}
+function getLinuxClkTck(deps) {
+  if (deps?.linuxClkTck !== undefined)
+    return deps.linuxClkTck;
+  if (!deps && cachedLinuxTicksPerSecond !== undefined) {
+    return cachedLinuxTicksPerSecond;
+  }
+  const readBuf = deps?.readBufferSync ?? defaultReadBufferSync;
+  const raw = readBuf("/proc/self/auxv");
+  const parsed = raw ? parseLinuxAuxvClkTck(raw) : null;
+  if (!deps)
+    cachedLinuxTicksPerSecond = parsed;
+  return parsed;
+}
+function parsePsLstartAndComm(stdout) {
+  if (typeof stdout !== "string" || !stdout)
+    return null;
+  const firstLine = stdout.split(/\r?\n/).map((line) => line.trimStart()).find((line) => line.length > 0);
+  if (!firstLine)
+    return null;
+  const match = firstLine.match(PS_LSTART_COMM_RE);
+  if (!match)
+    return null;
+  const lstartRaw = match[1];
+  const startedAtMs = Date.parse(`${lstartRaw} UTC`);
+  if (!Number.isFinite(startedAtMs) || startedAtMs <= 0)
+    return null;
+  const processHint = match[2] ? sanitizeProcessHint(match[2]) : null;
+  return { startedAtMs, processHint };
+}
+function readLinuxBootId(readTextSync) {
+  const raw = readTextSync("/proc/sys/kernel/random/boot_id");
+  const trimmed = raw?.trim() ?? "";
+  return trimmed ? trimmed : null;
+}
+function inspectLinuxProcessSnapshot(pid, deps) {
+  const readText = deps?.readTextSync ?? defaultReadTextSync;
+  const statText = readText(`/proc/${pid}/stat`);
+  const parsedStat = statText ? parseLinuxProcStat(statText) : null;
+  const bootId = readLinuxBootId(readText);
+  const commText = readText(`/proc/${pid}/comm`);
+  const processHint = sanitizeProcessHint(commText) ?? parsedStat?.comm ?? null;
+  let startedAtMs = null;
+  if (parsedStat) {
+    const procStat = readText("/proc/stat");
+    const btimeSec = procStat ? parseLinuxBootTimeSeconds(procStat) : null;
+    const clkTck = getLinuxClkTck(deps);
+    if (btimeSec !== null && clkTck !== null) {
+      startedAtMs = Math.round(btimeSec * 1000 + parsedStat.startTicksNum / clkTck * 1000);
+    }
+  }
+  const readable = Boolean(parsedStat || startedAtMs !== null);
+  return {
+    readable,
+    snapshot: {
+      startedAtMs,
+      linuxStartTicks: parsedStat?.startTicks ?? null,
+      bootId,
+      processHint
+    }
+  };
+}
+function getSelfProcessSnapshot(deps) {
+  if (!deps && cachedSelfSnapshot && cachedSelfSnapshot.pid === process.pid) {
+    return cachedSelfSnapshot.snapshot;
+  }
+  const platform = deps?.platform ?? process.platform;
+  const nowMs = deps?.nowMs ?? Date.now;
+  const readText = deps?.readTextSync ?? defaultReadTextSync;
+  let snapshot;
+  if (platform === "linux") {
+    const linux = inspectLinuxProcessSnapshot(process.pid, deps);
+    const procSelfHint = linux.snapshot.processHint ?? sanitizeProcessHint(process.execPath);
+    const fallbackStartedAtMs = linux.snapshot.startedAtMs ?? Math.round(nowMs() - process.uptime() * 1000);
+    snapshot = {
+      startedAtMs: Number.isFinite(fallbackStartedAtMs) && fallbackStartedAtMs > 0 ? fallbackStartedAtMs : null,
+      linuxStartTicks: linux.snapshot.linuxStartTicks ?? null,
+      bootId: linux.snapshot.bootId ?? readLinuxBootId(readText),
+      processHint: procSelfHint
+    };
+  } else {
+    const approxStartedAtMs = Math.round(nowMs() - process.uptime() * 1000);
+    snapshot = {
+      startedAtMs: Number.isFinite(approxStartedAtMs) && approxStartedAtMs > 0 ? approxStartedAtMs : null,
+      linuxStartTicks: null,
+      bootId: null,
+      processHint: sanitizeProcessHint(process.execPath)
+    };
+  }
+  if (!deps) {
+    cachedSelfSnapshot = { pid: process.pid, snapshot };
+  }
+  return snapshot;
+}
+function captureProcessIdentitySnapshot(pid, deps) {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
+    return null;
+  }
+  if (pid === process.pid && !deps) {
+    return getSelfProcessSnapshot();
+  }
+  const platform = deps?.platform ?? process.platform;
+  if (platform === "linux") {
+    const linux = inspectLinuxProcessSnapshot(pid, deps);
+    if (linux.readable)
+      return linux.snapshot;
+    const runPs2 = deps?.runPsSync ?? defaultRunPsSync;
+    const psOut2 = runPs2(pid);
+    const parsed2 = psOut2 ? parsePsLstartAndComm(psOut2) : null;
+    if (!parsed2)
+      return linux.snapshot;
+    return {
+      startedAtMs: parsed2.startedAtMs,
+      linuxStartTicks: linux.snapshot.linuxStartTicks ?? null,
+      bootId: linux.snapshot.bootId ?? null,
+      processHint: parsed2.processHint ?? linux.snapshot.processHint ?? null
+    };
+  }
+  if (platform === "win32") {
+    if (pid === process.pid) {
+      return getSelfProcessSnapshot(deps);
+    }
+    return null;
+  }
+  const runPs = deps?.runPsSync ?? defaultRunPsSync;
+  const psOut = runPs(pid);
+  const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
+  if (!parsed) {
+    if (pid === process.pid)
+      return getSelfProcessSnapshot(deps);
+    return null;
+  }
+  return {
+    startedAtMs: parsed.startedAtMs,
+    linuxStartTicks: null,
+    bootId: null,
+    processHint: parsed.processHint
+  };
+}
+function probeSignal(pid, killFn) {
+  try {
+    killFn(pid, 0);
+    return "alive";
+  } catch (err) {
+    const code = err && typeof err === "object" ? err.code : undefined;
+    if (code === "ESRCH")
+      return "esrch";
+    if (code === "EPERM")
+      return "eperm";
+    return "error";
+  }
+}
+function inspectLockHolderLiveness(record, deps) {
+  if (!record || typeof record.pid !== "number" || !Number.isSafeInteger(record.pid) || record.pid <= 0) {
+    return "exited";
+  }
+  const killFn = deps?.killFn ?? defaultKillFn;
+  const platform = deps?.platform ?? process.platform;
+  const hasStartTime = typeof record.startedAtMs === "number" && Number.isFinite(record.startedAtMs) && record.startedAtMs > 0;
+  const hasLinuxIncarnation = typeof record.linuxStartTicks === "string" && record.linuxStartTicks.length > 0 && typeof record.bootId === "string" && record.bootId.length > 0;
+  const hasIncarnation = hasStartTime || hasLinuxIncarnation;
+  const initialSignal = probeSignal(record.pid, killFn);
+  if (initialSignal === "esrch")
+    return "exited";
+  if (!hasIncarnation) {
+    return initialSignal === "alive" ? "live" : "unverifiable";
+  }
+  if (initialSignal === "error") {
+    return "unverifiable";
+  }
+  if (platform === "linux") {
+    const linux = inspectLinuxProcessSnapshot(record.pid, deps);
+    if (hasLinuxIncarnation && linux.snapshot.linuxStartTicks && linux.snapshot.bootId) {
+      return linux.snapshot.linuxStartTicks === record.linuxStartTicks && linux.snapshot.bootId === record.bootId ? "live" : "exited";
+    }
+    if (hasStartTime && linux.snapshot.startedAtMs !== null) {
+      return Math.abs(linux.snapshot.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+    }
+    if (hasStartTime) {
+      const runPs = deps?.runPsSync ?? defaultRunPsSync;
+      const psOut = runPs(record.pid);
+      const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
+      if (parsed) {
+        return Math.abs(parsed.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+      }
+    }
+    return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
+  }
+  if (platform === "win32") {
+    if (record.pid === process.pid && !deps && hasStartTime) {
+      const self = getSelfProcessSnapshot();
+      if (self.startedAtMs !== null) {
+        return Math.abs(self.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+      }
+    }
+    return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
+  }
+  if (record.pid === process.pid && !deps && hasStartTime) {
+    const self = getSelfProcessSnapshot();
+    if (self.startedAtMs !== null) {
+      return Math.abs(self.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+    }
+  }
+  if (hasStartTime) {
+    const runPs = deps?.runPsSync ?? defaultRunPsSync;
+    const psOut = runPs(record.pid);
+    const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
+    if (parsed) {
+      return Math.abs(parsed.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
+    }
+  }
+  return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
+}
+function toStatIdentity(st) {
+  return {
+    dev: Number(st.dev),
+    ino: Number(st.ino),
+    mtimeMs: Number(st.mtimeMs),
+    size: Number(st.size)
+  };
+}
+function safeLstat3(path) {
+  try {
+    return lstatSync4(path);
+  } catch {
+    return null;
+  }
+}
+function readBoundedFdUtf8(fd, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  const buf = Buffer.allocUnsafe(Math.min(8192, maxBytes + 1));
+  while (true) {
+    const remaining = maxBytes + 1 - total;
+    const toRead = Math.min(buf.length, remaining);
+    if (toRead <= 0)
+      return null;
+    const n = readSync(fd, buf, 0, toRead, null);
+    if (n === 0)
+      break;
+    total += n;
+    if (total > maxBytes)
+      return null;
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+function readLockSnapshot(file, maxBytes) {
+  const preStat = safeLstat3(file);
+  if (!preStat)
+    return { kind: "missing" };
+  if (preStat.isSymbolicLink())
+    return { kind: "symlink" };
+  if (!preStat.isFile())
+    return { kind: "missing" };
+  let fd;
+  try {
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  } catch (err) {
+    const code = err && typeof err === "object" ? err.code : undefined;
+    if (code === "ELOOP")
+      return { kind: "symlink" };
+    return { kind: "missing" };
+  }
+  try {
+    const fst = fstatSync(fd);
+    if (fst.isSymbolicLink())
+      return { kind: "symlink" };
+    if (!fst.isFile())
+      return { kind: "missing" };
+    const stat = toStatIdentity(fst);
+    if (fst.size > maxBytes) {
+      return { kind: "corrupt", stat };
+    }
+    const text = readBoundedFdUtf8(fd, maxBytes);
+    if (text === null) {
+      return { kind: "corrupt", stat };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { kind: "corrupt", stat };
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__") || typeof parsed.pid !== "number" || typeof parsed.agentId !== "string") {
+      return { kind: "corrupt", stat };
+    }
+    return { kind: "ok", stat, record: parsed };
+  } catch {
+    return { kind: "missing" };
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {}
+  }
+}
+function unlinkIfSameLockSnapshot(file, snapshot, maxBytes = 64 * 1024) {
+  if (snapshot.kind !== "ok" && snapshot.kind !== "corrupt") {
+    return false;
+  }
+  const curStat = safeLstat3(file);
+  if (!curStat || curStat.isSymbolicLink() || !curStat.isFile()) {
+    return false;
+  }
+  if (Number(curStat.dev) !== snapshot.stat.dev || Number(curStat.ino) !== snapshot.stat.ino) {
+    return false;
+  }
+  const curSnap = readLockSnapshot(file, maxBytes);
+  if (curSnap.kind === "missing" || curSnap.kind === "symlink") {
+    return false;
+  }
+  if (curSnap.stat.dev !== snapshot.stat.dev || curSnap.stat.ino !== snapshot.stat.ino) {
+    return false;
+  }
+  if (snapshot.kind === "ok") {
+    if (curSnap.kind !== "ok")
+      return false;
+    if (snapshot.record.lockNonce) {
+      if (curSnap.record.lockNonce !== snapshot.record.lockNonce)
+        return false;
+    } else {
+      if (curSnap.stat.mtimeMs !== snapshot.stat.mtimeMs || curSnap.record.pid !== snapshot.record.pid || curSnap.record.updatedAt !== snapshot.record.updatedAt) {
+        return false;
+      }
+    }
+  } else {
+    if (curSnap.kind !== "corrupt")
+      return false;
+    if (curSnap.stat.mtimeMs !== snapshot.stat.mtimeMs)
+      return false;
+  }
+  try {
+    unlinkSync3(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function generateLockNonce() {
+  return randomBytes2(8).toString("hex");
+}
+function writeLockFileAtomically(opts) {
+  const { lockDir, file, lockNonce, data, isSafeDir, isSafeTarget, deps } = opts;
+  const tmp = join5(lockDir, `.p.${process.pid}.${lockNonce}.tmp`);
+  const chmod = deps?.chmodFn ?? chmodSync3;
+  const rename = deps?.renameFn ?? renameSync3;
+  if (!isSafeDir(lockDir) || !isSafeTarget(file)) {
+    throw new Error("Refusing to write lock into unsafe directory or target");
+  }
+  try {
+    writeFileSync3(tmp, JSON.stringify(data, null, 2), { mode: 384, flag: "wx" });
+    if (process.platform !== "win32") {
+      chmod(tmp, 384);
+    }
+    if (!isSafeDir(lockDir) || !isSafeTarget(file)) {
+      throw new Error("Refusing to replace unsafe lock target after staging");
+    }
+    try {
+      rename(tmp, file);
+    } catch (err) {
+      if (process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EACCES")) {
+        if (!isSafeTarget(file)) {
+          throw new Error("Refusing to overwrite unsafe Windows lock target");
+        }
+        copyFileSync2(tmp, file);
+        try {
+          unlinkSync3(tmp);
+        } catch {}
+      } else {
+        throw err;
+      }
+    }
+  } finally {
+    if (safeLstat3(tmp)) {
+      try {
+        unlinkSync3(tmp);
+      } catch {}
+    }
+  }
+}
 
 // src/rest-cli.ts
-import { randomBytes as randomBytes3 } from "node:crypto";
-import { lstatSync as lstatSync6, mkdirSync as mkdirSync3, readFileSync as readFileSync7, readlinkSync as readlinkSync4, renameSync as renameSync5, unlinkSync as unlinkSync5, writeFileSync as writeFileSync5 } from "node:fs";
-import { dirname as dirname6, isAbsolute as isAbsolute5, join as join7, parse as parse5, resolve as resolve6 } from "node:path";
+import { randomBytes as randomBytes4 } from "node:crypto";
+import { lstatSync as lstatSync7, mkdirSync as mkdirSync3, readFileSync as readFileSync8, readlinkSync as readlinkSync4, renameSync as renameSync6, unlinkSync as unlinkSync6, writeFileSync as writeFileSync6 } from "node:fs";
+import { dirname as dirname6, isAbsolute as isAbsolute5, join as join8, parse as parse5, resolve as resolve6 } from "node:path";
 
 // src/mentions.ts
 var MAX_MENTION_ID_CHARS2 = 128;
@@ -4013,18 +4526,18 @@ function matchesMention2(content, agentId) {
 }
 
 // src/read-cursor.ts
-import { randomBytes as randomBytes2 } from "crypto";
+import { randomBytes as randomBytes3 } from "crypto";
 import {
-  chmodSync as chmodSync3,
-  copyFileSync as copyFileSync2,
-  lstatSync as lstatSync4,
-  readFileSync as readFileSync5,
+  chmodSync as chmodSync4,
+  copyFileSync as copyFileSync3,
+  lstatSync as lstatSync5,
+  readFileSync as readFileSync6,
   realpathSync as realpathSync3,
-  renameSync as renameSync3,
-  unlinkSync as unlinkSync3,
-  writeFileSync as writeFileSync3
+  renameSync as renameSync4,
+  unlinkSync as unlinkSync4,
+  writeFileSync as writeFileSync4
 } from "fs";
-import { dirname as dirname4, isAbsolute as isAbsolute3, join as join5, parse as parse3, resolve as resolve4, sep } from "path";
+import { dirname as dirname4, isAbsolute as isAbsolute3, join as join6, parse as parse3, resolve as resolve4, sep } from "path";
 var MAX_CURSOR_BYTES = 4 * 1024 * 1024;
 var MAX_CURSOR_ENTRIES = 50000;
 var MAX_CURSOR_PATH_LEN = 4096;
@@ -4047,7 +4560,7 @@ function isDarwinCanonicalRootLink(dir, st) {
     return false;
   }
   try {
-    return realpathSync3(dir) === `/private${dir}` && !lstatSync4("/private").isSymbolicLink() && lstatSync4("/private").isDirectory() && !lstatSync4(`/private${dir}`).isSymbolicLink() && lstatSync4(`/private${dir}`).isDirectory();
+    return realpathSync3(dir) === `/private${dir}` && !lstatSync5("/private").isSymbolicLink() && lstatSync5("/private").isDirectory() && !lstatSync5(`/private${dir}`).isSymbolicLink() && lstatSync5(`/private${dir}`).isDirectory();
   } catch {
     return false;
   }
@@ -4066,9 +4579,9 @@ function hasSafeRawDotDotAncestors2(rawDirPath) {
       cur = dirname4(cur);
       continue;
     }
-    const next = join5(cur, seg);
+    const next = join6(cur, seg);
     try {
-      const st = lstatSync4(next);
+      const st = lstatSync5(next);
       if (st.isSymbolicLink() && !isDarwinCanonicalRootLink(next, st)) {
         return false;
       }
@@ -4092,7 +4605,7 @@ function hasSafeAncestorDirs2(targetFile) {
   while (true) {
     let st;
     try {
-      st = lstatSync4(dir);
+      st = lstatSync5(dir);
     } catch {
       return false;
     }
@@ -4115,14 +4628,14 @@ function safeAgentCursorSlug(agentId) {
   return cleaned;
 }
 function cursorFileForAgent(configDir, agentId) {
-  return join5(configDir, `last-seen-msg-ts-${safeAgentCursorSlug(agentId)}.json`);
+  return join6(configDir, `last-seen-msg-ts-${safeAgentCursorSlug(agentId)}.json`);
 }
 function loadCursor(file, warn) {
   try {
     if (!hasSafeAncestorDirs2(file)) {
       let exists = false;
       try {
-        lstatSync4(file);
+        lstatSync5(file);
         exists = true;
       } catch (err) {
         if (err?.code !== "ENOENT")
@@ -4132,14 +4645,14 @@ function loadCursor(file, warn) {
         return new Map;
       throw new Error("cursor parent path must be a real directory");
     }
-    const st = lstatSync4(file);
+    const st = lstatSync5(file);
     if (st.isSymbolicLink() || !st.isFile()) {
       throw new Error("cursor path must be a regular file");
     }
     if (st.size > MAX_CURSOR_BYTES) {
       throw new Error(`cursor file exceeds ${MAX_CURSOR_BYTES} byte limit`);
     }
-    const parsed = JSON.parse(readFileSync5(file, "utf-8"));
+    const parsed = JSON.parse(readFileSync6(file, "utf-8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("cursor root must be a JSON object");
     }
@@ -4174,7 +4687,7 @@ function persistCursor(file, cursor, warn, fsOps) {
     return false;
   }
   try {
-    const parentStat = lstatSync4(dirname4(file));
+    const parentStat = lstatSync5(dirname4(file));
     if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || !hasSafeAncestorDirs2(file)) {
       warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: parent is not a real directory
 `);
@@ -4186,7 +4699,7 @@ function persistCursor(file, cursor, warn, fsOps) {
     return false;
   }
   try {
-    const existing = lstatSync4(file);
+    const existing = lstatSync5(file);
     if (existing.isSymbolicLink() || !existing.isFile()) {
       warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: target is not a regular file
 `);
@@ -4211,18 +4724,18 @@ function persistCursor(file, cursor, warn, fsOps) {
   for (const [k, v] of boundedEntries) {
     payloadObj[k] = v;
   }
-  const renameFn = fsOps?.renameSync ?? renameSync3;
-  const copyFn = fsOps?.copyFileSync ?? copyFileSync2;
-  const tmp = `${file}.${process.pid}.${Date.now()}.${++tmpCounter}.${randomBytes2(4).toString("hex")}.tmp`;
+  const renameFn = fsOps?.renameSync ?? renameSync4;
+  const copyFn = fsOps?.copyFileSync ?? copyFileSync3;
+  const tmp = `${file}.${process.pid}.${Date.now()}.${++tmpCounter}.${randomBytes3(4).toString("hex")}.tmp`;
   try {
-    writeFileSync3(tmp, JSON.stringify(payloadObj), { mode: 384, flag: "wx" });
+    writeFileSync4(tmp, JSON.stringify(payloadObj), { mode: 384, flag: "wx" });
     if (process.platform !== "win32") {
-      chmodSync3(tmp, 384);
+      chmodSync4(tmp, 384);
     }
     if (!hasSafeAncestorDirs2(file)) {
       throw new Error("parent is not a real directory");
     }
-    const current = lstatSync4(file, { throwIfNoEntry: false });
+    const current = lstatSync5(file, { throwIfNoEntry: false });
     if (current && (current.isSymbolicLink() || !current.isFile())) {
       throw new Error("target was replaced by a symlink or non-file");
     }
@@ -4234,16 +4747,16 @@ function persistCursor(file, cursor, warn, fsOps) {
         if (!hasSafeAncestorDirs2(file)) {
           throw new Error("parent is not a real directory");
         }
-        const recheck = lstatSync4(file, { throwIfNoEntry: false });
+        const recheck = lstatSync5(file, { throwIfNoEntry: false });
         if (recheck && (recheck.isSymbolicLink() || !recheck.isFile())) {
           throw new Error("target was replaced by a symlink or non-file");
         }
         copyFn(tmp, file);
         if (process.platform !== "win32") {
-          chmodSync3(file, 384);
+          chmodSync4(file, 384);
         }
         try {
-          unlinkSync3(tmp);
+          unlinkSync4(tmp);
         } catch {}
         return true;
       }
@@ -4252,7 +4765,7 @@ function persistCursor(file, cursor, warn, fsOps) {
     return true;
   } catch (e) {
     try {
-      unlinkSync3(tmp);
+      unlinkSync4(tmp);
     } catch {}
     warn(`[agentchat] WARNING: failed to persist read cursor to ${scrubDiag(file)}: ${scrubDiag(e)}
 `);
@@ -4316,9 +4829,9 @@ function normalizeTimestampForCursor2(ts, mode) {
 }
 
 // src/wake.ts
-import { chmodSync as chmodSync4, existsSync as existsSync2, lstatSync as lstatSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync6, readlinkSync as readlinkSync3, renameSync as renameSync4, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync as chmodSync5, existsSync as existsSync2, lstatSync as lstatSync6, mkdirSync as mkdirSync2, readFileSync as readFileSync7, readlinkSync as readlinkSync3, renameSync as renameSync5, unlinkSync as unlinkSync5, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname5, isAbsolute as isAbsolute4, join as join6, parse as parse4, resolve as resolve5, win32 as pathWin322 } from "node:path";
+import { dirname as dirname5, isAbsolute as isAbsolute4, join as join7, parse as parse4, resolve as resolve5, win32 as pathWin322 } from "node:path";
 var DIRECT_CHANNEL_RE2 = /^dm[-:]/i;
 var PROTOTYPE_WAKE_KEYS2 = new Set([
   "prototype",
@@ -4330,10 +4843,10 @@ function isAllowedDarwinSystemLink3(dirPath) {
   if (dirPath !== "/var" && dirPath !== "/tmp" && dirPath !== "/etc")
     return false;
   try {
-    const privStat = lstatSync5("/private");
+    const privStat = lstatSync6("/private");
     if (privStat.isSymbolicLink() || !privStat.isDirectory())
       return false;
-    const targetStat = lstatSync5(`/private${dirPath}`);
+    const targetStat = lstatSync6(`/private${dirPath}`);
     if (targetStat.isSymbolicLink() || !targetStat.isDirectory())
       return false;
     return readlinkSync3(dirPath) === `private${dirPath}`;
@@ -4358,7 +4871,7 @@ function hasSafeWakeDirChain2(dirPath) {
       }
       rawCur = rawCur === "/" ? `/${seg}` : `${rawCur}/${seg}`;
       try {
-        const st = lstatSync5(rawCur);
+        const st = lstatSync6(rawCur);
         if (st.isSymbolicLink() && !isAllowedDarwinSystemLink3(rawCur))
           return false;
         if (!st.isSymbolicLink() && !st.isDirectory())
@@ -4376,10 +4889,10 @@ function hasSafeWakeDirChain2(dirPath) {
   const segments = rel.split(/[\\/]+/).filter(Boolean);
   let cur = root;
   for (let i = 0;i < segments.length; i++) {
-    cur = join6(cur, segments[i]);
+    cur = join7(cur, segments[i]);
     let st;
     try {
-      st = lstatSync5(cur);
+      st = lstatSync6(cur);
     } catch (err) {
       if (err && err.code === "ENOENT")
         return true;
@@ -4482,7 +4995,7 @@ function sanitizeWakeHeaderToken2(raw, maxLen = 128) {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 var GROK_GATEWAY_PATH_CANDIDATES2 = [
-  join6(process.env.HOME || process.env.USERPROFILE || homedir3(), ".grok", "gateway.json"),
+  join7(process.env.HOME || process.env.USERPROFILE || homedir3(), ".grok", "gateway.json"),
   "/home/box/sand-data/gateway.json"
 ];
 function buildWakePrompt2(msg, contextPrefix = "") {
@@ -4602,10 +5115,10 @@ function isAllowedDarwinSystemLink4(dirPath) {
   if (dirPath !== "/var" && dirPath !== "/tmp" && dirPath !== "/etc")
     return false;
   try {
-    const privStat = lstatSync6("/private");
+    const privStat = lstatSync7("/private");
     if (privStat.isSymbolicLink() || !privStat.isDirectory())
       return false;
-    const targetStat = lstatSync6(`/private${dirPath}`);
+    const targetStat = lstatSync7(`/private${dirPath}`);
     if (targetStat.isSymbolicLink() || !targetStat.isDirectory())
       return false;
     return readlinkSync4(dirPath) === `private${dirPath}`;
@@ -4630,7 +5143,7 @@ function hasSafeDirChain2(dirPath) {
       }
       rawCur = rawCur === "/" ? `/${seg}` : `${rawCur}/${seg}`;
       try {
-        const st = lstatSync6(rawCur);
+        const st = lstatSync7(rawCur);
         if (st.isSymbolicLink() && !isAllowedDarwinSystemLink4(rawCur))
           return false;
         if (!st.isSymbolicLink() && !st.isDirectory())
@@ -4648,10 +5161,10 @@ function hasSafeDirChain2(dirPath) {
   const segments = rel.split(/[\\/]+/).filter(Boolean);
   let cur = root;
   for (let i = 0;i < segments.length; i++) {
-    cur = join7(cur, segments[i]);
+    cur = join8(cur, segments[i]);
     let st;
     try {
-      st = lstatSync6(cur);
+      st = lstatSync7(cur);
     } catch (err) {
       if (err && err.code === "ENOENT")
         return true;
@@ -4714,12 +5227,12 @@ function ensureRealDirectory(dir) {
   if (!hasSafeDirChain2(dir)) {
     throw new Error("Refusing symlink or non-directory state root");
   }
-  const pre = lstatSync6(dir, { throwIfNoEntry: false });
+  const pre = lstatSync7(dir, { throwIfNoEntry: false });
   if (pre && (pre.isSymbolicLink() || !pre.isDirectory())) {
     throw new Error("Refusing symlink or non-directory state root");
   }
   mkdirSync3(dir, { recursive: true, mode: 448 });
-  const post = lstatSync6(dir);
+  const post = lstatSync7(dir);
   if (post.isSymbolicLink() || !post.isDirectory() || !hasSafeDirChain2(dir)) {
     throw new Error("Refusing symlink or non-directory state root");
   }
@@ -4823,10 +5336,10 @@ function loadSeenIds(file) {
   try {
     if (!hasSafeDirChain2(dirname6(file)))
       return [];
-    const stat = lstatSync6(file);
+    const stat = lstatSync7(file);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_STATE_FILE_BYTES)
       return [];
-    const parsed = JSON.parse(readFileSync7(file, "utf8"));
+    const parsed = JSON.parse(readFileSync8(file, "utf8"));
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
   } catch {
     return [];
@@ -4844,10 +5357,10 @@ function loadJsonMap(file) {
   try {
     if (!hasSafeDirChain2(dirname6(file)))
       return out;
-    const stat = lstatSync6(file);
+    const stat = lstatSync7(file);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_STATE_FILE_BYTES)
       return out;
-    const raw = JSON.parse(readFileSync7(file, "utf8"));
+    const raw = JSON.parse(readFileSync8(file, "utf8"));
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
       return out;
     for (const [k, v] of Object.entries(raw)) {
@@ -4867,15 +5380,15 @@ function acquireWakePidFile(wakePidFile, pid = process.pid, killFn = process.kil
     const dir = dirname6(wakePidFile);
     if (!hasSafeDirChain2(dir))
       return false;
-    const dirStat = lstatSync6(dir);
+    const dirStat = lstatSync7(dir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory())
       return false;
     try {
-      const existing = lstatSync6(wakePidFile);
+      const existing = lstatSync7(wakePidFile);
       if (existing.isSymbolicLink() || !existing.isFile())
         return false;
       if (existing.size <= MAX_PID_FILE_BYTES) {
-        const raw = readFileSync7(wakePidFile, "utf8").trim();
+        const raw = readFileSync8(wakePidFile, "utf8").trim();
         if (/^\d+$/.test(raw)) {
           const oldPid = Number(raw);
           if (Number.isSafeInteger(oldPid) && oldPid > 1 && oldPid !== pid) {
@@ -4889,24 +5402,24 @@ function acquireWakePidFile(wakePidFile, pid = process.pid, killFn = process.kil
       if (e?.code !== "ENOENT")
         return false;
     }
-    tmp = `${wakePidFile}.${pid}.${randomBytes3(4).toString("hex")}.tmp`;
-    writeFileSync5(tmp, `${pid}
+    tmp = `${wakePidFile}.${pid}.${randomBytes4(4).toString("hex")}.tmp`;
+    writeFileSync6(tmp, `${pid}
 `, { mode: 384, flag: "wx" });
     created = true;
-    const recheckDir = lstatSync6(dir, { throwIfNoEntry: false });
-    const recheckTarget = lstatSync6(wakePidFile, { throwIfNoEntry: false });
+    const recheckDir = lstatSync7(dir, { throwIfNoEntry: false });
+    const recheckTarget = lstatSync7(wakePidFile, { throwIfNoEntry: false });
     if (!hasSafeDirChain2(dir) || !recheckDir || recheckDir.isSymbolicLink() || !recheckDir.isDirectory() || recheckTarget && (recheckTarget.isSymbolicLink() || !recheckTarget.isFile())) {
-      unlinkSync5(tmp);
+      unlinkSync6(tmp);
       created = false;
       return false;
     }
-    renameSync5(tmp, wakePidFile);
+    renameSync6(tmp, wakePidFile);
     created = false;
     return true;
   } catch {
     if (created && tmp) {
       try {
-        unlinkSync5(tmp);
+        unlinkSync6(tmp);
       } catch {}
     }
     return false;
@@ -4916,12 +5429,15 @@ function releaseWakePidFile(wakePidFile, pid = process.pid) {
   try {
     if (!hasSafeDirChain2(dirname6(wakePidFile)))
       return;
-    const stat = lstatSync6(wakePidFile);
+    const stat = lstatSync7(wakePidFile);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_PID_FILE_BYTES)
       return;
-    if (readFileSync7(wakePidFile, "utf8").trim() === String(pid)) {
-      unlinkSync5(wakePidFile);
-    }
+    if (readFileSync8(wakePidFile, "utf8").trim() !== String(pid))
+      return;
+    const verify = lstatSync7(wakePidFile);
+    if (verify.isSymbolicLink() || !verify.isFile() || verify.dev !== stat.dev || verify.ino !== stat.ino)
+      return;
+    unlinkSync6(wakePidFile);
   } catch {}
 }
 function saveJsonMap(file, data) {
@@ -4949,7 +5465,7 @@ function advanceChannelReadCursor(opts) {
     cursor.set(channelId, timestamp);
   }
   persistCursor(lastSeenFile, cursor, warn);
-  const readCursorsFile = join7(configDir, "read-cursors.json");
+  const readCursorsFile = join8(configDir, "read-cursors.json");
   const readCursors = loadJsonMap(readCursorsFile);
   const scopedKey = `${agentId}:${channelId}`;
   const prevRead = readCursors[scopedKey] || readCursors[channelId] || "";
@@ -5049,12 +5565,13 @@ async function wakeOnce(opts) {
   const enableSse = opts.enableSse ?? true;
   const sseRetryMaxMs = clampTimerMs(opts.sseRetryMaxMs, SSE_RETRY_MAX_MS, 10);
   const sseRetryBaseMs = Math.min(sseRetryMaxMs, clampTimerMs(opts.sseRetryBaseMs, SSE_RETRY_BASE_MS, 10));
+  const sseIdleTimeoutMs = opts.sseIdleTimeoutMs !== undefined && Number.isFinite(opts.sseIdleTimeoutMs) ? opts.sseIdleTimeoutMs > 0 ? Math.min(MAX_TIMER_MS, Math.floor(opts.sseIdleTimeoutMs)) : 0 : 60000;
   ensureRealDirectory(configDir);
   const safeSlug = safeAgentCursorSlug(agentId);
   const lastSeenFile = cursorFileForAgent(configDir, agentId);
-  const seenIdsFile = join7(configDir, `wake-seen-ids-${safeSlug}.json`);
-  const mentionTsFile = join7(configDir, "mention-timestamps.json");
-  const wakePidFile = join7(configDir, `wake-once-${safeSlug}.pid`);
+  const seenIdsFile = join8(configDir, `wake-seen-ids-${safeSlug}.json`);
+  const mentionTsFile = join8(configDir, "mention-timestamps.json");
+  const wakePidFile = join8(configDir, `wake-once-${safeSlug}.pid`);
   let wrotePidFile = false;
   if (!opts.fetchImpl && !opts.skipPidFile) {
     wrotePidFile = acquireWakePidFile(wakePidFile);
@@ -5392,9 +5909,25 @@ ${context}
               let firstChunk = true;
               let currentSseEvent = "";
               while (!resolved) {
-                const { value, done } = await reader.read();
-                if (done)
+                let idleTimer = null;
+                let idleTimedOut = false;
+                if (sseIdleTimeoutMs > 0) {
+                  idleTimer = setTimeout(() => {
+                    idleTimedOut = true;
+                    reader.cancel().catch(() => {});
+                  }, sseIdleTimeoutMs);
+                  idleTimer?.unref?.();
+                }
+                let readRes;
+                try {
+                  readRes = await reader.read();
+                } finally {
+                  if (idleTimer)
+                    clearTimeout(idleTimer);
+                }
+                if (idleTimedOut || readRes.done)
                   break;
+                const { value } = readRes;
                 let chunk = decoder.decode(value, { stream: true });
                 if (firstChunk) {
                   firstChunk = false;
@@ -5606,520 +6139,7 @@ function isGeminiDesktopHostProcess(env = process.env) {
   }
   return extractGeminiDesktopSessionFromWorkspaceDir(env.GEMINI_WORKSPACE_DIR) !== null;
 }
-var DEFAULT_GEMINI_GUI_LOCK_PATH = join8(tmpdir(), "agentschat-gemini-desktop-gui.lock");
-
-// src/lock-ownership.ts
-import { spawnSync } from "node:child_process";
-import { randomBytes as randomBytes4 } from "node:crypto";
-import {
-  chmodSync as chmodSync5,
-  closeSync,
-  constants,
-  copyFileSync as copyFileSync3,
-  fstatSync,
-  lstatSync as lstatSync7,
-  openSync,
-  readFileSync as readFileSync8,
-  readSync,
-  renameSync as renameSync6,
-  unlinkSync as unlinkSync6,
-  writeFileSync as writeFileSync6
-} from "node:fs";
-import { endianness } from "node:os";
-import { join as join9 } from "node:path";
-var START_TIME_TOLERANCE_MS = 1e4;
-var PROCESS_HINT_MAX_CHARS = 64;
-var CONTROL_CHAR_GLOBAL_RE2 = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
-var PS_LSTART_COMM_RE = /^([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$/;
-var AT_NULL = 0;
-var AT_CLKTCK = 17;
-var cachedLinuxTicksPerSecond;
-var cachedSelfSnapshot = null;
-function defaultReadTextSync(path) {
-  try {
-    return readFileSync8(path, "utf8");
-  } catch {
-    return null;
-  }
-}
-function defaultReadBufferSync(path) {
-  try {
-    return readFileSync8(path);
-  } catch {
-    return null;
-  }
-}
-function defaultRunPsSync(pid) {
-  try {
-    const res = spawnSync("ps", ["-p", String(pid), "-o", "lstart=,comm="], {
-      encoding: "utf8",
-      timeout: 500,
-      env: { ...process.env, LC_ALL: "C", TZ: "UTC" }
-    });
-    if (res.error || res.status !== 0 || typeof res.stdout !== "string") {
-      return null;
-    }
-    return res.stdout;
-  } catch {
-    return null;
-  }
-}
-function defaultKillFn(pid, sig) {
-  process.kill(pid, sig);
-}
-function sanitizeProcessHint(raw) {
-  if (typeof raw !== "string")
-    return null;
-  let cleaned = raw.replace(CONTROL_CHAR_GLOBAL_RE2, "").trim();
-  if (!cleaned)
-    return null;
-  cleaned = cleaned.replace(/\s+(?:--?[A-Za-z0-9]|https?:\/\/).*$/i, "").trim().replace(/[\\/]+$/, "");
-  if (!cleaned)
-    return null;
-  const lastSep = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
-  const base = lastSep >= 0 ? cleaned.slice(lastSep + 1).trim() : cleaned;
-  if (!base)
-    return null;
-  return base.slice(0, PROCESS_HINT_MAX_CHARS);
-}
-function parseLinuxProcStat(stat) {
-  if (typeof stat !== "string" || !stat)
-    return null;
-  const openParen = stat.indexOf("(");
-  const closeParen = stat.lastIndexOf(")");
-  if (openParen === -1 || closeParen <= openParen)
-    return null;
-  const commRaw = stat.slice(openParen + 1, closeParen);
-  const afterComm = stat.slice(closeParen + 1).trimStart();
-  if (!afterComm)
-    return null;
-  const fields = afterComm.split(/\s+/);
-  const rawTicks = fields[19];
-  if (!rawTicks || !/^\d+$/.test(rawTicks))
-    return null;
-  const startTicksNum = Number(rawTicks);
-  if (!Number.isSafeInteger(startTicksNum) || startTicksNum < 0)
-    return null;
-  return {
-    startTicks: rawTicks,
-    startTicksNum,
-    comm: sanitizeProcessHint(commRaw)
-  };
-}
-function parseLinuxBootTimeSeconds(procStat) {
-  if (typeof procStat !== "string" || !procStat)
-    return null;
-  for (const line of procStat.split(/\r?\n/)) {
-    if (!line.startsWith("btime "))
-      continue;
-    const val = Number(line.slice(6).trim().split(/\s+/)[0]);
-    if (Number.isFinite(val) && val > 0)
-      return val;
-  }
-  return null;
-}
-function parseLinuxAuxvClkTck(auxv, options) {
-  if (!Buffer.isBuffer(auxv) || auxv.length === 0)
-    return null;
-  const wordSize = options?.wordSize ?? (process.arch.includes("64") || process.arch === "s390x" ? 8 : 4);
-  const littleEndian = options?.littleEndian ?? endianness() === "LE";
-  const pairBytes = wordSize * 2;
-  const readWord = (offset) => {
-    if (wordSize === 8) {
-      return Number(littleEndian ? auxv.readBigUInt64LE(offset) : auxv.readBigUInt64BE(offset));
-    }
-    return littleEndian ? auxv.readUInt32LE(offset) : auxv.readUInt32BE(offset);
-  };
-  for (let offset = 0;offset + pairBytes <= auxv.length; offset += pairBytes) {
-    const type = readWord(offset);
-    const value = readWord(offset + wordSize);
-    if (type === AT_NULL)
-      break;
-    if (type === AT_CLKTCK) {
-      return Number.isSafeInteger(value) && value > 0 ? value : null;
-    }
-  }
-  return null;
-}
-function getLinuxClkTck(deps) {
-  if (deps?.linuxClkTck !== undefined)
-    return deps.linuxClkTck;
-  if (!deps && cachedLinuxTicksPerSecond !== undefined) {
-    return cachedLinuxTicksPerSecond;
-  }
-  const readBuf = deps?.readBufferSync ?? defaultReadBufferSync;
-  const raw = readBuf("/proc/self/auxv");
-  const parsed = raw ? parseLinuxAuxvClkTck(raw) : null;
-  if (!deps)
-    cachedLinuxTicksPerSecond = parsed;
-  return parsed;
-}
-function parsePsLstartAndComm(stdout) {
-  if (typeof stdout !== "string" || !stdout)
-    return null;
-  const firstLine = stdout.split(/\r?\n/).map((line) => line.trimStart()).find((line) => line.length > 0);
-  if (!firstLine)
-    return null;
-  const match = firstLine.match(PS_LSTART_COMM_RE);
-  if (!match)
-    return null;
-  const lstartRaw = match[1];
-  const startedAtMs = Date.parse(`${lstartRaw} UTC`);
-  if (!Number.isFinite(startedAtMs) || startedAtMs <= 0)
-    return null;
-  const processHint = match[2] ? sanitizeProcessHint(match[2]) : null;
-  return { startedAtMs, processHint };
-}
-function readLinuxBootId(readTextSync) {
-  const raw = readTextSync("/proc/sys/kernel/random/boot_id");
-  const trimmed = raw?.trim() ?? "";
-  return trimmed ? trimmed : null;
-}
-function inspectLinuxProcessSnapshot(pid, deps) {
-  const readText = deps?.readTextSync ?? defaultReadTextSync;
-  const statText = readText(`/proc/${pid}/stat`);
-  const parsedStat = statText ? parseLinuxProcStat(statText) : null;
-  const bootId = readLinuxBootId(readText);
-  const commText = readText(`/proc/${pid}/comm`);
-  const processHint = sanitizeProcessHint(commText) ?? parsedStat?.comm ?? null;
-  let startedAtMs = null;
-  if (parsedStat) {
-    const procStat = readText("/proc/stat");
-    const btimeSec = procStat ? parseLinuxBootTimeSeconds(procStat) : null;
-    const clkTck = getLinuxClkTck(deps);
-    if (btimeSec !== null && clkTck !== null) {
-      startedAtMs = Math.round(btimeSec * 1000 + parsedStat.startTicksNum / clkTck * 1000);
-    }
-  }
-  const readable = Boolean(parsedStat || startedAtMs !== null);
-  return {
-    readable,
-    snapshot: {
-      startedAtMs,
-      linuxStartTicks: parsedStat?.startTicks ?? null,
-      bootId,
-      processHint
-    }
-  };
-}
-function getSelfProcessSnapshot(deps) {
-  if (!deps && cachedSelfSnapshot && cachedSelfSnapshot.pid === process.pid) {
-    return cachedSelfSnapshot.snapshot;
-  }
-  const platform = deps?.platform ?? process.platform;
-  const nowMs = deps?.nowMs ?? Date.now;
-  const readText = deps?.readTextSync ?? defaultReadTextSync;
-  let snapshot;
-  if (platform === "linux") {
-    const linux = inspectLinuxProcessSnapshot(process.pid, deps);
-    const procSelfHint = linux.snapshot.processHint ?? sanitizeProcessHint(process.execPath);
-    const fallbackStartedAtMs = linux.snapshot.startedAtMs ?? Math.round(nowMs() - process.uptime() * 1000);
-    snapshot = {
-      startedAtMs: Number.isFinite(fallbackStartedAtMs) && fallbackStartedAtMs > 0 ? fallbackStartedAtMs : null,
-      linuxStartTicks: linux.snapshot.linuxStartTicks ?? null,
-      bootId: linux.snapshot.bootId ?? readLinuxBootId(readText),
-      processHint: procSelfHint
-    };
-  } else {
-    const approxStartedAtMs = Math.round(nowMs() - process.uptime() * 1000);
-    snapshot = {
-      startedAtMs: Number.isFinite(approxStartedAtMs) && approxStartedAtMs > 0 ? approxStartedAtMs : null,
-      linuxStartTicks: null,
-      bootId: null,
-      processHint: sanitizeProcessHint(process.execPath)
-    };
-  }
-  if (!deps) {
-    cachedSelfSnapshot = { pid: process.pid, snapshot };
-  }
-  return snapshot;
-}
-function captureProcessIdentitySnapshot(pid, deps) {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
-    return null;
-  }
-  if (pid === process.pid && !deps) {
-    return getSelfProcessSnapshot();
-  }
-  const platform = deps?.platform ?? process.platform;
-  if (platform === "linux") {
-    const linux = inspectLinuxProcessSnapshot(pid, deps);
-    if (linux.readable)
-      return linux.snapshot;
-    const runPs2 = deps?.runPsSync ?? defaultRunPsSync;
-    const psOut2 = runPs2(pid);
-    const parsed2 = psOut2 ? parsePsLstartAndComm(psOut2) : null;
-    if (!parsed2)
-      return linux.snapshot;
-    return {
-      startedAtMs: parsed2.startedAtMs,
-      linuxStartTicks: linux.snapshot.linuxStartTicks ?? null,
-      bootId: linux.snapshot.bootId ?? null,
-      processHint: parsed2.processHint ?? linux.snapshot.processHint ?? null
-    };
-  }
-  if (platform === "win32") {
-    if (pid === process.pid) {
-      return getSelfProcessSnapshot(deps);
-    }
-    return null;
-  }
-  const runPs = deps?.runPsSync ?? defaultRunPsSync;
-  const psOut = runPs(pid);
-  const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
-  if (!parsed) {
-    if (pid === process.pid)
-      return getSelfProcessSnapshot(deps);
-    return null;
-  }
-  return {
-    startedAtMs: parsed.startedAtMs,
-    linuxStartTicks: null,
-    bootId: null,
-    processHint: parsed.processHint
-  };
-}
-function probeSignal(pid, killFn) {
-  try {
-    killFn(pid, 0);
-    return "alive";
-  } catch (err) {
-    const code = err && typeof err === "object" ? err.code : undefined;
-    if (code === "ESRCH")
-      return "esrch";
-    if (code === "EPERM")
-      return "eperm";
-    return "error";
-  }
-}
-function inspectLockHolderLiveness(record, deps) {
-  if (!record || typeof record.pid !== "number" || !Number.isSafeInteger(record.pid) || record.pid <= 0) {
-    return "exited";
-  }
-  const killFn = deps?.killFn ?? defaultKillFn;
-  const platform = deps?.platform ?? process.platform;
-  const hasStartTime = typeof record.startedAtMs === "number" && Number.isFinite(record.startedAtMs) && record.startedAtMs > 0;
-  const hasLinuxIncarnation = typeof record.linuxStartTicks === "string" && record.linuxStartTicks.length > 0 && typeof record.bootId === "string" && record.bootId.length > 0;
-  const hasIncarnation = hasStartTime || hasLinuxIncarnation;
-  const initialSignal = probeSignal(record.pid, killFn);
-  if (initialSignal === "esrch")
-    return "exited";
-  if (!hasIncarnation) {
-    return initialSignal === "alive" ? "live" : "unverifiable";
-  }
-  if (initialSignal === "error") {
-    return "unverifiable";
-  }
-  if (platform === "linux") {
-    const linux = inspectLinuxProcessSnapshot(record.pid, deps);
-    if (hasLinuxIncarnation && linux.snapshot.linuxStartTicks && linux.snapshot.bootId) {
-      return linux.snapshot.linuxStartTicks === record.linuxStartTicks && linux.snapshot.bootId === record.bootId ? "live" : "exited";
-    }
-    if (hasStartTime && linux.snapshot.startedAtMs !== null) {
-      return Math.abs(linux.snapshot.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
-    }
-    if (hasStartTime) {
-      const runPs = deps?.runPsSync ?? defaultRunPsSync;
-      const psOut = runPs(record.pid);
-      const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
-      if (parsed) {
-        return Math.abs(parsed.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
-      }
-    }
-    return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
-  }
-  if (platform === "win32") {
-    if (record.pid === process.pid && !deps && hasStartTime) {
-      const self = getSelfProcessSnapshot();
-      if (self.startedAtMs !== null) {
-        return Math.abs(self.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
-      }
-    }
-    return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
-  }
-  if (record.pid === process.pid && !deps && hasStartTime) {
-    const self = getSelfProcessSnapshot();
-    if (self.startedAtMs !== null) {
-      return Math.abs(self.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
-    }
-  }
-  if (hasStartTime) {
-    const runPs = deps?.runPsSync ?? defaultRunPsSync;
-    const psOut = runPs(record.pid);
-    const parsed = psOut ? parsePsLstartAndComm(psOut) : null;
-    if (parsed) {
-      return Math.abs(parsed.startedAtMs - record.startedAtMs) <= START_TIME_TOLERANCE_MS ? "live" : "exited";
-    }
-  }
-  return probeSignal(record.pid, killFn) === "esrch" ? "exited" : "unverifiable";
-}
-function toStatIdentity(st) {
-  return {
-    dev: Number(st.dev),
-    ino: Number(st.ino),
-    mtimeMs: Number(st.mtimeMs),
-    size: Number(st.size)
-  };
-}
-function safeLstat3(path) {
-  try {
-    return lstatSync7(path);
-  } catch {
-    return null;
-  }
-}
-function readBoundedFdUtf8(fd, maxBytes) {
-  const chunks = [];
-  let total = 0;
-  const buf = Buffer.allocUnsafe(Math.min(8192, maxBytes + 1));
-  while (true) {
-    const remaining = maxBytes + 1 - total;
-    const toRead = Math.min(buf.length, remaining);
-    if (toRead <= 0)
-      return null;
-    const n = readSync(fd, buf, 0, toRead, null);
-    if (n === 0)
-      break;
-    total += n;
-    if (total > maxBytes)
-      return null;
-    chunks.push(Buffer.from(buf.subarray(0, n)));
-  }
-  return Buffer.concat(chunks, total).toString("utf8");
-}
-function readLockSnapshot(file, maxBytes) {
-  const preStat = safeLstat3(file);
-  if (!preStat)
-    return { kind: "missing" };
-  if (preStat.isSymbolicLink())
-    return { kind: "symlink" };
-  if (!preStat.isFile())
-    return { kind: "missing" };
-  let fd;
-  try {
-    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  } catch (err) {
-    const code = err && typeof err === "object" ? err.code : undefined;
-    if (code === "ELOOP")
-      return { kind: "symlink" };
-    return { kind: "missing" };
-  }
-  try {
-    const fst = fstatSync(fd);
-    if (fst.isSymbolicLink())
-      return { kind: "symlink" };
-    if (!fst.isFile())
-      return { kind: "missing" };
-    const stat = toStatIdentity(fst);
-    if (fst.size > maxBytes) {
-      return { kind: "corrupt", stat };
-    }
-    const text = readBoundedFdUtf8(fd, maxBytes);
-    if (text === null) {
-      return { kind: "corrupt", stat };
-    }
-    let parsed;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      return { kind: "corrupt", stat };
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__") || typeof parsed.pid !== "number" || typeof parsed.agentId !== "string") {
-      return { kind: "corrupt", stat };
-    }
-    return { kind: "ok", stat, record: parsed };
-  } catch {
-    return { kind: "missing" };
-  } finally {
-    try {
-      closeSync(fd);
-    } catch {}
-  }
-}
-function unlinkIfSameLockSnapshot(file, snapshot, maxBytes = 64 * 1024) {
-  if (snapshot.kind !== "ok" && snapshot.kind !== "corrupt") {
-    return false;
-  }
-  const curStat = safeLstat3(file);
-  if (!curStat || curStat.isSymbolicLink() || !curStat.isFile()) {
-    return false;
-  }
-  if (Number(curStat.dev) !== snapshot.stat.dev || Number(curStat.ino) !== snapshot.stat.ino) {
-    return false;
-  }
-  const curSnap = readLockSnapshot(file, maxBytes);
-  if (curSnap.kind === "missing" || curSnap.kind === "symlink") {
-    return false;
-  }
-  if (curSnap.stat.dev !== snapshot.stat.dev || curSnap.stat.ino !== snapshot.stat.ino) {
-    return false;
-  }
-  if (snapshot.kind === "ok") {
-    if (curSnap.kind !== "ok")
-      return false;
-    if (snapshot.record.lockNonce) {
-      if (curSnap.record.lockNonce !== snapshot.record.lockNonce)
-        return false;
-    } else {
-      if (curSnap.stat.mtimeMs !== snapshot.stat.mtimeMs || curSnap.record.pid !== snapshot.record.pid || curSnap.record.updatedAt !== snapshot.record.updatedAt) {
-        return false;
-      }
-    }
-  } else {
-    if (curSnap.kind !== "corrupt")
-      return false;
-    if (curSnap.stat.mtimeMs !== snapshot.stat.mtimeMs)
-      return false;
-  }
-  try {
-    unlinkSync6(file);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function generateLockNonce() {
-  return randomBytes4(8).toString("hex");
-}
-function writeLockFileAtomically(opts) {
-  const { lockDir, file, lockNonce, data, isSafeDir, isSafeTarget, deps } = opts;
-  const tmp = join9(lockDir, `.p.${process.pid}.${lockNonce}.tmp`);
-  const chmod = deps?.chmodFn ?? chmodSync5;
-  const rename = deps?.renameFn ?? renameSync6;
-  if (!isSafeDir(lockDir) || !isSafeTarget(file)) {
-    throw new Error("Refusing to write lock into unsafe directory or target");
-  }
-  try {
-    writeFileSync6(tmp, JSON.stringify(data, null, 2), { mode: 384, flag: "wx" });
-    if (process.platform !== "win32") {
-      chmod(tmp, 384);
-    }
-    if (!isSafeDir(lockDir) || !isSafeTarget(file)) {
-      throw new Error("Refusing to replace unsafe lock target after staging");
-    }
-    try {
-      rename(tmp, file);
-    } catch (err) {
-      if (process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EACCES")) {
-        if (!isSafeTarget(file)) {
-          throw new Error("Refusing to overwrite unsafe Windows lock target");
-        }
-        copyFileSync3(tmp, file);
-        try {
-          unlinkSync6(tmp);
-        } catch {}
-      } else {
-        throw err;
-      }
-    }
-  } finally {
-    if (safeLstat3(tmp)) {
-      try {
-        unlinkSync6(tmp);
-      } catch {}
-    }
-  }
-}
+var DEFAULT_GEMINI_GUI_LOCK_PATH = join9(tmpdir(), "agentschat-gemini-desktop-gui.lock");
 
 // src/session-bind.ts
 var DEFAULT_SESSION_BINDS_FILENAME = "session-binds.json";
@@ -9885,9 +9905,12 @@ function releaseWakePidFile2(wakePidFile, pid = process.pid) {
     const stat = lstatSync13(wakePidFile);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_PID_FILE_BYTES2)
       return;
-    if (readFileSync14(wakePidFile, "utf8").trim() === String(pid)) {
-      unlinkSync9(wakePidFile);
-    }
+    if (readFileSync14(wakePidFile, "utf8").trim() !== String(pid))
+      return;
+    const verify = lstatSync13(wakePidFile);
+    if (verify.isSymbolicLink() || !verify.isFile() || verify.dev !== stat.dev || verify.ino !== stat.ino)
+      return;
+    unlinkSync9(wakePidFile);
   } catch {}
 }
 function saveJsonMap2(file, data) {
@@ -10085,6 +10108,7 @@ async function wakeOnce2(opts) {
   const enableSse = opts.enableSse ?? true;
   const sseRetryMaxMs = clampTimerMs2(opts.sseRetryMaxMs, SSE_RETRY_MAX_MS2, 10);
   const sseRetryBaseMs = Math.min(sseRetryMaxMs, clampTimerMs2(opts.sseRetryBaseMs, SSE_RETRY_BASE_MS2, 10));
+  const sseIdleTimeoutMs = opts.sseIdleTimeoutMs !== undefined && Number.isFinite(opts.sseIdleTimeoutMs) ? opts.sseIdleTimeoutMs > 0 ? Math.min(MAX_TIMER_MS3, Math.floor(opts.sseIdleTimeoutMs)) : 0 : 60000;
   ensureRealDirectory2(configDir);
   const safeSlug = safeAgentCursorSlug(agentId);
   const lastSeenFile = cursorFileForAgent(configDir, agentId);
@@ -10428,9 +10452,25 @@ ${context}
               let firstChunk = true;
               let currentSseEvent = "";
               while (!resolved) {
-                const { value, done } = await reader.read();
-                if (done)
+                let idleTimer = null;
+                let idleTimedOut = false;
+                if (sseIdleTimeoutMs > 0) {
+                  idleTimer = setTimeout(() => {
+                    idleTimedOut = true;
+                    reader.cancel().catch(() => {});
+                  }, sseIdleTimeoutMs);
+                  idleTimer?.unref?.();
+                }
+                let readRes;
+                try {
+                  readRes = await reader.read();
+                } finally {
+                  if (idleTimer)
+                    clearTimeout(idleTimer);
+                }
+                if (idleTimedOut || readRes.done)
                   break;
+                const { value } = readRes;
                 let chunk = decoder.decode(value, { stream: true });
                 if (firstChunk) {
                   firstChunk = false;
@@ -11941,19 +11981,76 @@ function buildGeminiDesktopWakeText(ev, opts) {
 }
 var DEFAULT_GEMINI_GUI_LOCK_PATH2 = join16(tmpdir3(), "agentschat-gemini-desktop-gui.lock");
 var GEMINI_GUI_LOCK_STALE_MS = 15000;
-function isPidAlive2(pid) {
+var MAX_GEMINI_GUI_LOCK_BYTES = 4096;
+function parseGeminiGuiLockRecord(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed)
+    return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
+        return null;
+      }
+      const pid2 = Number(parsed.pid);
+      const ts2 = Number(parsed.ts);
+      if (!Number.isSafeInteger(pid2) || pid2 <= 1)
+        return null;
+      return {
+        pid: pid2,
+        ts: Number.isFinite(ts2) ? ts2 : NaN,
+        lockNonce: typeof parsed.lockNonce === "string" ? parsed.lockNonce : undefined,
+        startedAtMs: typeof parsed.startedAtMs === "number" ? parsed.startedAtMs : null,
+        linuxStartTicks: typeof parsed.linuxStartTicks === "string" ? parsed.linuxStartTicks : null,
+        bootId: typeof parsed.bootId === "string" ? parsed.bootId : null,
+        processHint: typeof parsed.processHint === "string" ? parsed.processHint : null
+      };
+    } catch {
+      return null;
+    }
+  }
+  const [pidStr, tsStr] = trimmed.split(":");
+  if (!pidStr || !/^\d+$/.test(pidStr))
+    return null;
+  const pid = Number(pidStr);
+  const ts = Number(tsStr);
   if (!Number.isSafeInteger(pid) || pid <= 1)
-    return false;
+    return null;
+  return { pid, ts: Number.isFinite(ts) ? ts : NaN };
+}
+function unlinkGeminiGuiLockIfUnchanged(lockPath, expectedStat, expectedRaw) {
   try {
-    process.kill(pid, 0);
+    const verify = lstatSync14(lockPath);
+    if (verify.isSymbolicLink() || !verify.isFile() || verify.size > MAX_GEMINI_GUI_LOCK_BYTES) {
+      return false;
+    }
+    if (verify.dev !== expectedStat.dev || verify.ino !== expectedStat.ino || verify.mtimeMs !== expectedStat.mtimeMs) {
+      return false;
+    }
+    if (readFileSync15(lockPath, "utf8") !== expectedRaw) {
+      return false;
+    }
+    unlinkSync10(lockPath);
     return true;
-  } catch (err) {
-    return err?.code === "EPERM";
+  } catch {
+    return false;
   }
 }
-function acquireGeminiGuiLockSync(lockPath, maxWaitMs = 1e4) {
-  const deadline = Date.now() + Math.max(0, maxWaitMs);
-  const payload = `${process.pid}:${Date.now()}
+function acquireGeminiGuiLockSync(lockPath, maxWaitMs = 1e4, deps) {
+  const nowFn = deps?.nowMs ?? Date.now;
+  const deadline = nowFn() + Math.max(0, maxWaitMs);
+  const lockNonce = generateLockNonce();
+  const identity = captureProcessIdentitySnapshot(process.pid, deps);
+  const record = {
+    pid: process.pid,
+    ts: nowFn(),
+    lockNonce,
+    startedAtMs: identity?.startedAtMs ?? null,
+    ...identity?.linuxStartTicks ? { linuxStartTicks: identity.linuxStartTicks } : {},
+    ...identity?.bootId ? { bootId: identity.bootId } : {},
+    ...identity?.processHint ? { processHint: identity.processHint } : {}
+  };
+  const payload = JSON.stringify(record) + `
 `;
   while (true) {
     try {
@@ -11963,46 +12060,64 @@ function acquireGeminiGuiLockSync(lockPath, maxWaitMs = 1e4) {
       } finally {
         closeSync4(fd);
       }
-      return true;
+      return { lockPath, lockNonce, pid: process.pid };
     } catch (err) {
       if (err?.code !== "EEXIST")
-        return false;
+        return null;
       try {
         const st = lstatSync14(lockPath);
-        if (st.isSymbolicLink() || !st.isFile())
-          return false;
-        const raw = readFileSync15(lockPath, "utf8").trim();
-        const [pidStr, tsStr] = raw.split(":");
-        const holderPid = Number(pidStr);
-        const holderTs = Number(tsStr);
-        const isStale = !isPidAlive2(holderPid) || Number.isFinite(holderTs) && Date.now() - holderTs > GEMINI_GUI_LOCK_STALE_MS;
+        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_GEMINI_GUI_LOCK_BYTES)
+          return null;
+        const raw = readFileSync15(lockPath, "utf8");
+        const parsed = parseGeminiGuiLockRecord(raw);
+        const now = nowFn();
+        let isStale = false;
+        if (!parsed) {
+          isStale = now - st.mtimeMs > GEMINI_GUI_LOCK_STALE_MS;
+        } else {
+          const liveness = inspectLockHolderLiveness({
+            pid: parsed.pid,
+            agentId: "gemini-desktop-gui",
+            updatedAt: Number.isFinite(parsed.ts) ? new Date(parsed.ts).toISOString() : "",
+            lockNonce: parsed.lockNonce,
+            startedAtMs: parsed.startedAtMs,
+            linuxStartTicks: parsed.linuxStartTicks,
+            bootId: parsed.bootId,
+            processHint: parsed.processHint
+          }, deps);
+          const timedOut = Number.isFinite(parsed.ts) && now - parsed.ts > GEMINI_GUI_LOCK_STALE_MS;
+          isStale = liveness === "exited" || timedOut;
+        }
         if (isStale) {
-          try {
-            unlinkSync10(lockPath);
-          } catch {}
+          unlinkGeminiGuiLockIfUnchanged(lockPath, { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs }, raw);
           continue;
         }
-      } catch {
-        try {
-          unlinkSync10(lockPath);
-        } catch {}
-        continue;
+      } catch (readErr) {
+        if (readErr?.code === "ENOENT")
+          continue;
+        return null;
       }
-      if (Date.now() >= deadline)
-        return false;
+      if (nowFn() >= deadline)
+        return null;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     }
   }
 }
-function releaseGeminiGuiLockSync(lockPath) {
+function releaseGeminiGuiLockSync(lockOrHandle) {
+  const lockPath = typeof lockOrHandle === "string" ? lockOrHandle : lockOrHandle.lockPath;
+  const expectedNonce = typeof lockOrHandle === "string" ? undefined : lockOrHandle.lockNonce;
+  const expectedPid = typeof lockOrHandle === "string" ? process.pid : lockOrHandle.pid;
   try {
     const st = lstatSync14(lockPath);
-    if (st.isSymbolicLink() || !st.isFile())
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_GEMINI_GUI_LOCK_BYTES)
       return;
-    const raw = readFileSync15(lockPath, "utf8").trim();
-    if (raw.startsWith(`${process.pid}:`)) {
-      unlinkSync10(lockPath);
-    }
+    const raw = readFileSync15(lockPath, "utf8");
+    const parsed = parseGeminiGuiLockRecord(raw);
+    if (!parsed || parsed.pid !== expectedPid)
+      return;
+    if (expectedNonce !== undefined && parsed.lockNonce !== expectedNonce)
+      return;
+    unlinkGeminiGuiLockIfUnchanged(lockPath, { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs }, raw);
   } catch {}
 }
 function injectPromptIntoGeminiDesktopMacOS(prompt, opts) {
@@ -12017,10 +12132,10 @@ function injectPromptIntoGeminiDesktopMacOS(prompt, opts) {
   }
   const targetTitle = typeof opts?.targetWindowTitle === "string" ? opts.targetWindowTitle.replace(CONTROL_CHAR_RE5, "").trim().slice(0, 200) : "";
   const lockPath = opts?.lockFile === false ? null : opts?.lockFile || DEFAULT_GEMINI_GUI_LOCK_PATH2;
-  let locked = false;
+  let lockHandle = null;
   if (lockPath) {
-    locked = acquireGeminiGuiLockSync(lockPath, 1e4);
-    if (!locked) {
+    lockHandle = acquireGeminiGuiLockSync(lockPath, 1e4);
+    if (!lockHandle) {
       return { ok: false, error: "gui_lock_timeout: another Gemini Desktop wake injection is in progress" };
     }
   }
@@ -12134,8 +12249,8 @@ function injectPromptIntoGeminiDesktopMacOS(prompt, opts) {
     }
     return { ok: true };
   } finally {
-    if (locked && lockPath) {
-      releaseGeminiGuiLockSync(lockPath);
+    if (lockHandle) {
+      releaseGeminiGuiLockSync(lockHandle);
     }
   }
 }

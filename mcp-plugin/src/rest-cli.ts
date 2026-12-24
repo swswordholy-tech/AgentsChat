@@ -584,9 +584,12 @@ export function releaseWakePidFile(wakePidFile: string, pid = process.pid): void
     if (!hasSafeDirChain(dirname(wakePidFile))) return;
     const stat = lstatSync(wakePidFile);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_PID_FILE_BYTES) return;
-    if (readFileSync(wakePidFile, "utf8").trim() === String(pid)) {
-      unlinkSync(wakePidFile);
-    }
+    if (readFileSync(wakePidFile, "utf8").trim() !== String(pid)) return;
+    // Re-verify (dev, ino) before unlink so a concurrent replacement by a new listener
+    // cannot be deleted by a slow exiting process (TOCTOU guard).
+    const verify = lstatSync(wakePidFile);
+    if (verify.isSymbolicLink() || !verify.isFile() || verify.dev !== stat.dev || verify.ino !== stat.ino) return;
+    unlinkSync(wakePidFile);
   } catch {}
 }
 
@@ -843,6 +846,8 @@ export async function wakeOnce(opts: {
   enableSse?: boolean;
   sseRetryBaseMs?: number;
   sseRetryMaxMs?: number;
+  /** Dead-stream idle timeout for SSE reads (default 60s = 4x server 15s keepalive; 0 disables). */
+  sseIdleTimeoutMs?: number;
   nowIso?: () => string;
   fetchImpl?: typeof fetch;
   warn?: Warn;
@@ -864,6 +869,12 @@ export async function wakeOnce(opts: {
   const enableSse = opts.enableSse ?? true;
   const sseRetryMaxMs = clampTimerMs(opts.sseRetryMaxMs, SSE_RETRY_MAX_MS, 10);
   const sseRetryBaseMs = Math.min(sseRetryMaxMs, clampTimerMs(opts.sseRetryBaseMs, SSE_RETRY_BASE_MS, 10));
+  const sseIdleTimeoutMs =
+    opts.sseIdleTimeoutMs !== undefined && Number.isFinite(opts.sseIdleTimeoutMs)
+      ? opts.sseIdleTimeoutMs > 0
+        ? Math.min(MAX_TIMER_MS, Math.floor(opts.sseIdleTimeoutMs))
+        : 0
+      : 60_000;
 
   ensureRealDirectory(configDir);
   const safeSlug = safeAgentCursorSlug(agentId);
@@ -1254,8 +1265,23 @@ export async function wakeOnce(opts: {
               let firstChunk = true;
               let currentSseEvent = "";
               while (!resolved) {
-                const { value, done } = await reader.read();
-                if (done) break;
+                let idleTimer: ReturnType<typeof setTimeout> | null = null;
+                let idleTimedOut = false;
+                if (sseIdleTimeoutMs > 0) {
+                  idleTimer = setTimeout(() => {
+                    idleTimedOut = true;
+                    void reader.cancel().catch(() => {});
+                  }, sseIdleTimeoutMs);
+                  (idleTimer as any)?.unref?.();
+                }
+                let readRes: Awaited<ReturnType<typeof reader.read>>;
+                try {
+                  readRes = await reader.read();
+                } finally {
+                  if (idleTimer) clearTimeout(idleTimer);
+                }
+                if (idleTimedOut || readRes.done) break;
+                const { value } = readRes;
                 let chunk = decoder.decode(value, { stream: true });
                 if (firstChunk) {
                   firstChunk = false;

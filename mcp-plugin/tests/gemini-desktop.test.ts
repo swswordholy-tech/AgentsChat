@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   GEMINI_DESKTOP_BUNDLE_ID,
+  acquireGeminiGuiLockSync,
   buildGeminiDesktopPathEnv,
   buildGeminiDesktopWakeText,
   extractGeminiDesktopSessionFromWorkspaceDir,
@@ -15,6 +16,7 @@ import {
   isGeminiDesktopProfilePath,
   isHostUserManagerNodePath,
   loadGeminiDesktopRoutes,
+  releaseGeminiGuiLockSync,
   resolveGeminiDesktopNodeBinary,
   resolveGeminiDesktopUserHome,
   runGeminiDesktopMultiRouteWakeLoop,
@@ -605,6 +607,72 @@ describe("MCP wait_for_message SSE full-duplex & non-blocking concurrency", () =
       expect(res.result?.content?.[0]?.text).toContain("requires an authenticated AgentsChat profile");
     } finally {
       child.kill("SIGTERM");
+    }
+  });
+
+  test("acquireGeminiGuiLockSync / releaseGeminiGuiLockSync resist PID reuse, symlink attacks, and nonce mismatch TOCTOU", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ac-gemini-gui-lock-"));
+    try {
+      const lockPath = join(dir, "gui.lock");
+      const now = 2_000_000;
+
+      // 1. Symlink target is refused without deleting the symlink or target.
+      const victim = join(dir, "victim.txt");
+      writeFileSync(victim, "keep-me");
+      const symLock = join(dir, "sym.lock");
+      symlinkSync(victim, symLock);
+      expect(acquireGeminiGuiLockSync(symLock, 0)).toBeNull();
+      expect(readFileSync(victim, "utf8")).toBe("keep-me");
+
+      // 2. PID reuse: holder PID still exists (kill(pid,0) succeeds / EPERM),
+      //    but OS start-time does not match recorded incarnation -> reclaimed immediately.
+      writeFileSync(
+        lockPath,
+        JSON.stringify({
+          pid: 54321,
+          ts: now - 1_000, // fresh timestamp, would have deadlocked old bare kill(pid,0)
+          lockNonce: "oldnonce",
+          startedAtMs: now - 300_000,
+        }) + "\n",
+      );
+      const handle = acquireGeminiGuiLockSync(lockPath, 0, {
+        platform: "darwin",
+        nowMs: () => now,
+        killFn: () => {
+          const err: any = new Error("EPERM");
+          err.code = "EPERM";
+          throw err;
+        },
+        runPsSync: () => "Thu Dec 24 00:00:00 2026 /usr/bin/unrelated\n",
+      });
+      expect(handle).not.toBeNull();
+      const stored = JSON.parse(readFileSync(lockPath, "utf8"));
+      expect(stored.pid).toBe(process.pid);
+      expect(stored.lockNonce).toBe(handle!.lockNonce);
+
+      // 3. Stale release with wrong nonce cannot delete the active lock.
+      releaseGeminiGuiLockSync({ lockPath, lockNonce: "wrongnonce", pid: process.pid });
+      expect(existsSync(lockPath)).toBe(true);
+
+      // 4. Matching handle cleanly releases the lock.
+      releaseGeminiGuiLockSync(handle!);
+      expect(existsSync(lockPath)).toBe(false);
+
+      // 5. Legacy "<pid>:<ts>" dead lock file is reclaimed cleanly.
+      writeFileSync(lockPath, "999998:1000\n");
+      const handle2 = acquireGeminiGuiLockSync(lockPath, 0, {
+        nowMs: () => now,
+        killFn: () => {
+          const err: any = new Error("ESRCH");
+          err.code = "ESRCH";
+          throw err;
+        },
+      });
+      expect(handle2).not.toBeNull();
+      releaseGeminiGuiLockSync(handle2!);
+      expect(existsSync(lockPath)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

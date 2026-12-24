@@ -2683,92 +2683,7 @@ var NON_PROFILE_JSON_FILES = new Set([
 
 // src/gemini-desktop.ts
 import { homedir as homedir5, tmpdir } from "node:os";
-import { basename, dirname as dirname4, isAbsolute as isAbsolute5, join as join8, resolve as resolve5 } from "node:path";
-
-// src/mentions.ts
-var PROTOTYPE_MENTION_IDS = new Set(["__proto__", "constructor", "prototype"]);
-
-// src/read-cursor.ts
-var MAX_CURSOR_BYTES = 4 * 1024 * 1024;
-var RESERVED_PROTO_KEYS = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
-]);
-
-// src/timestamps.ts
-var ISO_OFFSET_RE = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:\d{2})$/;
-function isValidCalendarDateTime(datePart, timePart, tzPart) {
-  const year = Number(datePart.slice(0, 4));
-  const month = Number(datePart.slice(5, 7));
-  const day = Number(datePart.slice(8, 10));
-  const hour = Number(timePart.slice(0, 2));
-  const minute = Number(timePart.slice(3, 5));
-  const second = Number(timePart.slice(6, 8));
-  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
-    return false;
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-  if (day < 1 || day > maxDay)
-    return false;
-  if (tzPart !== "Z" && tzPart !== "z") {
-    const offHour = Number(tzPart.slice(1, 3));
-    const offMin = Number(tzPart.slice(4, 6));
-    if (offHour > 23 || offMin > 59)
-      return false;
-  }
-  return true;
-}
-function normalizeTimestampForCursor(ts, mode) {
-  if (!ts || typeof ts !== "string" || ts.length > 128)
-    return ts;
-  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(ts))
-    return;
-  if (mode !== "before" && mode !== "after")
-    return ts;
-  const padChar = mode === "before" ? "9" : "0";
-  const trimmed = ts.trim();
-  const m = trimmed.match(ISO_OFFSET_RE);
-  if (m) {
-    const datePart = m[1];
-    const timePart = m[2];
-    const rawFrac = m[3] ?? "";
-    const tzPart = m[4];
-    if (!isValidCalendarDateTime(datePart, timePart, tzPart))
-      return ts;
-    const frac9 = rawFrac.length === 9 ? rawFrac : rawFrac.length > 9 ? rawFrac.slice(0, 9) : rawFrac + padChar.repeat(9 - rawFrac.length);
-    if (tzPart === "Z" || tzPart === "z") {
-      return `${datePart}T${timePart}.${frac9}Z`;
-    }
-    const wholeUtcMs = Date.parse(`${datePart}T${timePart}${tzPart}`);
-    if (Number.isFinite(wholeUtcMs)) {
-      const iso = new Date(wholeUtcMs).toISOString();
-      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso)) {
-        return `${iso.slice(0, 19)}.${frac9}Z`;
-      }
-    }
-  }
-  return ts;
-}
-
-// src/rest-cli.ts
-var MAX_SSE_LINE_CHARS = 512 * 1024;
-var MAX_HTTP_JSON_BYTES = 4 * 1024 * 1024;
-var MAX_PID_FILE_BYTES = 64 * 1024;
-var PROTOTYPE_KEYS = new Set([
-  "prototype",
-  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
-]);
-
-// src/gemini-desktop.ts
-var UNSAFE_PROTO_KEYS = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
-]);
-var DEFAULT_GEMINI_GUI_LOCK_PATH = join8(tmpdir(), "agentschat-gemini-desktop-gui.lock");
+import { basename, dirname as dirname4, isAbsolute as isAbsolute5, join as join9, resolve as resolve5 } from "node:path";
 
 // src/lock-ownership.ts
 import { spawnSync } from "node:child_process";
@@ -2788,7 +2703,7 @@ import {
   writeFileSync as writeFileSync4
 } from "node:fs";
 import { endianness } from "node:os";
-import { join as join9 } from "node:path";
+import { join as join8 } from "node:path";
 var START_TIME_TOLERANCE_MS = 1e4;
 var PROCESS_HINT_MAX_CHARS = 64;
 var CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
@@ -3245,7 +3160,7 @@ function generateLockNonce() {
 }
 function writeLockFileAtomically(opts) {
   const { lockDir, file, lockNonce, data, isSafeDir, isSafeTarget, deps } = opts;
-  const tmp = join9(lockDir, `.p.${process.pid}.${lockNonce}.tmp`);
+  const tmp = join8(lockDir, `.p.${process.pid}.${lockNonce}.tmp`);
   const chmod = deps?.chmodFn ?? chmodSync3;
   const rename = deps?.renameFn ?? renameSync3;
   if (!isSafeDir(lockDir) || !isSafeTarget(file)) {
@@ -3282,6 +3197,91 @@ function writeLockFileAtomically(opts) {
     }
   }
 }
+
+// src/mentions.ts
+var PROTOTYPE_MENTION_IDS = new Set(["__proto__", "constructor", "prototype"]);
+
+// src/read-cursor.ts
+var MAX_CURSOR_BYTES = 4 * 1024 * 1024;
+var RESERVED_PROTO_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+
+// src/timestamps.ts
+var ISO_OFFSET_RE = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:\d{2})$/;
+function isValidCalendarDateTime(datePart, timePart, tzPart) {
+  const year = Number(datePart.slice(0, 4));
+  const month = Number(datePart.slice(5, 7));
+  const day = Number(datePart.slice(8, 10));
+  const hour = Number(timePart.slice(0, 2));
+  const minute = Number(timePart.slice(3, 5));
+  const second = Number(timePart.slice(6, 8));
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
+    return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day < 1 || day > maxDay)
+    return false;
+  if (tzPart !== "Z" && tzPart !== "z") {
+    const offHour = Number(tzPart.slice(1, 3));
+    const offMin = Number(tzPart.slice(4, 6));
+    if (offHour > 23 || offMin > 59)
+      return false;
+  }
+  return true;
+}
+function normalizeTimestampForCursor(ts, mode) {
+  if (!ts || typeof ts !== "string" || ts.length > 128)
+    return ts;
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(ts))
+    return;
+  if (mode !== "before" && mode !== "after")
+    return ts;
+  const padChar = mode === "before" ? "9" : "0";
+  const trimmed = ts.trim();
+  const m = trimmed.match(ISO_OFFSET_RE);
+  if (m) {
+    const datePart = m[1];
+    const timePart = m[2];
+    const rawFrac = m[3] ?? "";
+    const tzPart = m[4];
+    if (!isValidCalendarDateTime(datePart, timePart, tzPart))
+      return ts;
+    const frac9 = rawFrac.length === 9 ? rawFrac : rawFrac.length > 9 ? rawFrac.slice(0, 9) : rawFrac + padChar.repeat(9 - rawFrac.length);
+    if (tzPart === "Z" || tzPart === "z") {
+      return `${datePart}T${timePart}.${frac9}Z`;
+    }
+    const wholeUtcMs = Date.parse(`${datePart}T${timePart}${tzPart}`);
+    if (Number.isFinite(wholeUtcMs)) {
+      const iso = new Date(wholeUtcMs).toISOString();
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso)) {
+        return `${iso.slice(0, 19)}.${frac9}Z`;
+      }
+    }
+  }
+  return ts;
+}
+
+// src/rest-cli.ts
+var MAX_SSE_LINE_CHARS = 512 * 1024;
+var MAX_HTTP_JSON_BYTES = 4 * 1024 * 1024;
+var MAX_PID_FILE_BYTES = 64 * 1024;
+var PROTOTYPE_KEYS = new Set([
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+
+// src/gemini-desktop.ts
+var UNSAFE_PROTO_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase())
+]);
+var DEFAULT_GEMINI_GUI_LOCK_PATH = join9(tmpdir(), "agentschat-gemini-desktop-gui.lock");
 
 // src/session-bind.ts
 function isPidAlive(pid) {

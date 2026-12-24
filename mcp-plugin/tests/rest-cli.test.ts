@@ -1188,4 +1188,82 @@ describe("rest-cli (--join, --send, --wake-once) & unified per-channel cursor", 
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("SSE idle-stream watchdog tears down half-open dead streams and reconnects, while keepalives preserve live streams", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ac-sse-idle-"));
+    try {
+      let streamOpens = 0;
+      let cancelledDeadStreams = 0;
+      const ev = await wakeOnce({
+        restUrl: "https://agents-chat.com",
+        configDir: dir,
+        agentId: "bot-sse-idle",
+        token: "ac_test_token_123456",
+        channels: ["dm-idle"],
+        timeoutMs: 2_000,
+        pollIntervalMs: 5_000,
+        sseIdleTimeoutMs: 45,
+        sseRetryBaseMs: 10,
+        sseRetryMaxMs: 20,
+        nowIso: () => "2026-12-23T23:55:00.000Z",
+        fetchImpl: (async (url: any) => {
+          const u = String(url);
+          if (u.endsWith("/api/channels/mine")) {
+            return Response.json({ channels: [{ id: "dm-idle" }] });
+          }
+          if (u.includes("/messages")) {
+            return Response.json({ messages: [] });
+          }
+          if (u.endsWith("/stream")) {
+            streamOpens++;
+            if (streamOpens === 1) {
+              // Half-open dead stream: opens 200 OK then emits zero bytes forever.
+              return new Response(
+                new ReadableStream<Uint8Array>({
+                  start() {},
+                  cancel() {
+                    cancelledDeadStreams++;
+                  },
+                }),
+                { status: 200 },
+              );
+            }
+            // Reconnected stream emits periodic keepalives past sseIdleTimeoutMs (45ms),
+            // proving keepalives reset the watchdog before delivering the live wake frame.
+            const enc = new TextEncoder();
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  setTimeout(() => controller.enqueue(enc.encode(": keepalive\n\n")), 20);
+                  setTimeout(() => controller.enqueue(enc.encode(": keepalive\n\n")), 40);
+                  setTimeout(() => {
+                    controller.enqueue(
+                      enc.encode(
+                        `data: ${JSON.stringify({
+                          id: "sse-recovered-1",
+                          channel_id: "dm-idle",
+                          sender_id: "owner@example.com",
+                          content: "recovered after half-open sse",
+                          timestamp: "2026-12-23T23:56:00.000Z",
+                        })}\n\n`,
+                      ),
+                    );
+                  }, 65);
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          return Response.json({});
+        }) as any,
+      });
+      expect(cancelledDeadStreams).toBe(1);
+      expect(streamOpens).toBe(2);
+      expect(ev.event).toBe("agentschat_wake");
+      expect(ev.message_id).toBe("sse-recovered-1");
+      expect(ev.content).toBe("recovered after half-open sse");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
