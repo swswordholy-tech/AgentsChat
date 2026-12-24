@@ -1,9 +1,9 @@
 # Orca（`stablyai/orca`）多模型深度调研与技术吸收蓝图
 
-> **文档状态**：Architecture & Absorption Blueprint（含 P0 M1–M3、P1 M4–M5 与 P2 M6–M14 全量代码落地归档）  
+> **文档状态**：Architecture & Absorption Blueprint（含 `AgentsChatProtocol` M1–M15 全量落地归档，以及 `IOSDev/projects/AgentChat` 伴随项目选择性吸收与上线归档）  
 > **调研基准源**：`/tmp/orca-src`（`https://github.com/stablyai/orca` `v1.4.214` 只读源码与文档审计）  
-> **主吸收目标**：`/Users/jiang/dev/AgentsChatProtocol`（`mcp-plugin/`、`desktop/`、`scripts/`）——已完成 M1–M14 全部十四项高杠杆加固  
-> **伴随映射目标**：`/Users/jiang/dev/IOSDev/projects/AgentChat`（`Server/`、`AgentChat/`）——P1/P2 只读架构映射  
+> **主吸收目标**：`/Users/jiang/dev/AgentsChatProtocol`（`mcp-plugin/`、`desktop/`、`scripts/`）——已完成 M1–M15 全量高杠杆加固并推入 `main`（`0.36.44` 就绪）  
+> **伴随映射目标**：`/Users/jiang/dev/IOSDev/projects/AgentChat`（`Server/`、`AgentChat/`）——已完成严格取舍后的 4 项高契合度落地并推入 `main` / Cloud Run 上线（`01b49623`）  
 
 ---
 
@@ -391,7 +391,16 @@
 - **新增共享锁模块（`mcp-plugin/codex/lock.ts`，自动纳入 `codex/` 打包目录与 3 条工程安全红线）**：
   - `createExclusiveCodexLock`：沿用原子 `openSync(file, "wx", 0o600)` 写入包含 `{ pid, lockNonce, startedAtMs, linuxStartTicks, bootId, processHint }` 的进程代次 JSON；
   - `removeDeadCodexLock` & `removeOwnedCodexLock`：100% 向下兼容历史纯数字 PID 锁文件（`"12345"`），通过 `inspectLockHolderLiveness` 仅在证实 `"exited"` 时清理（免疫 PID 复用与 `EPERM`），在 `unlinkSync` 前二次复核 `(dev, ino, mtimeMs, content)` 杜绝 TOCTOU，并在释放时校验 `lockNonce` 防误删兄弟进程新锁。
-- **全面接线与测试覆盖**：`codex/manager.ts` 与 `codex/bridge.ts` 已全面切换，新增 `mcp-plugin/tests/codex-lock-ownership.test.ts`；至此 **`AgentsChatProtocol` 全仓再无任何裸 `kill(pid, 0)` 锁判定**。
+- **全面接线与测试覆盖**：`codex/manager.ts` 与 `codex/bridge.ts` 已全面切换，新增 `mcp-plugin/tests/codex-lock-ownership.test.ts`。
+
+### 4.15 M15（P2）：SSE 半开死链看门狗与 Gemini Desktop GUI 锁代次加固
+
+**吸收来源**：M1 `mcp-plugin/src/lock-ownership.ts` 与 Orca #5049 半开 TCP 死链超时重连原则。
+
+**实现架构与核心不变量（`ae6f966`）**：
+- **`mcp-plugin/src/rest-cli.ts`**：为 `maybeStartSse` 新增 `sseIdleTimeoutMs`（默认 `60_000ms` = 4× 服务端 15s `: keepalive\n\n` 心跳；收到任意字节重置，超时取消僵死 reader 并走指数退避自动重连），同时为 `releaseWakePidFile` 补齐 `(dev, ino)` 二次核验防 TOCTOU。
+- **`mcp-plugin/src/gemini-desktop.ts`**：彻底清除 `mcp-plugin/src/` 最后一处裸 `process.kill(pid, 0)` GUI 锁与 `catch` 盲删 `unlinkSync`，升级 `acquireGeminiGuiLockSync` / `releaseGeminiGuiLockSync` 至 `lock-ownership.ts` 进程代次核验 + `(dev, ino, mtimeMs, lockNonce)` 防竞态清理（兼容历史 `"<pid>:<ts>"` 锁文件，拒绝 symlink）。
+- **测试覆盖**：`mcp-plugin/tests/rest-cli.test.ts` 与 `mcp-plugin/tests/gemini-desktop.test.ts` 新增确定性回归用例。
 
 ---
 
@@ -407,13 +416,18 @@
 | **P2** | **Connector `helloRev` + 两阶段 `received`/`done` 回执** | **已落地（M6）** | `cloud/packages/connector-contract/src/{hello-messages.ts,delivery-messages.ts}`、`src/main/connector-cloud/connector-poll-client.ts` | 新增 `mcp-plugin/connector/delivery-ledger.ts` 并接入 `connector/server.ts` 与 `src/dedup.ts`：单调 `helloRev` 优先路由最新重连套接字并围栏旧连接（`hello_required`）、两阶段 `received`/`done`（First `done` wins）与 `reconcile: true` 未决对账，并修复上下文抓取中途断连永久吞消息缺陷。 | 100% 增量兼容现有 Hermes v0.21.1 线协议；零外部依赖。 |
 | **P2** | **`BotToolRelay` 本地凭证隔离 + 增量 `check:changed` 与测试分层** | **已落地（M8）** | `src/main/bots/tool-relay/bot-tool-relay.ts`、`rpc-delivery-ambiguity.ts`、`config/scripts/preflight/changed-checks/check-changed.mjs` | 1) 新增 `mcp-plugin/src/credential-relay.ts`（`127.0.0.1` 能力令牌代理 + `AbortController` 即时吊销 + `WeakSet` `deliveryUnknown`）；<br>2) 新增 `scripts/check-changed.mjs` 与 `scripts/lib/changed-check-planner.mjs` 路径感知增量预检，共享底层改动自动 fail-safe 扩面。 | 零外部依赖，全程禁用 `shell: true`，100% 适配轻量多端仓库。 |
 
-### 5.2 `IOSDev/projects/AgentChat` P1 / P2 伴随吸收映射（只读设计）
+### 5.2 `IOSDev/projects/AgentChat` P1 / P2 选择性吸收落地与显式取舍
 
-| 优先级 | 目标模块（`/Users/jiang/dev/IOSDev/projects/AgentChat/`） | 吸收的 Orca 机制与一手参考 | 具体工程落点设计 |
+经逐文件架构比对，坚持“只吸收真正契合且修补现网短板的精华、绝不硬搬重型抽象”原则，最终落地并上线以下 4 项，显式舍弃 3 项：
+
+| 状态 | 目标模块（`/Users/jiang/dev/IOSDev/projects/AgentChat/`） | 落地 Commit / 线上版本 | 吸收的 Orca 机制与实际工程落点 |
 | :--- | :--- | :--- | :--- |
-| **P1** | `Server/src/dag-scheduler.ts`<br>`Server/src/wake-loop.ts` | `dispatch_contexts`、`DISPATCH_CIRCUIT_BREAK_FAILURES = 3`、`idx_deliveries_one_outstanding`（`dispatch-circuit-breaker.ts`、`dispatch-completion.ts`） | 1) 在 `DAGTask` / `WakeAction` 上引入单调 `dispatchId` 尝试代次，所有 `done`/`failed`/心跳汇报必须携带并校验当前活跃 `dispatchId`，彻底免疫迟到/重试消息覆盖新尝试；<br>2) 引入 `DISPATCH_CIRCUIT_BREAK_FAILURES = 3` 连续失败熔断器，达到阈值自动标记 `failed` 停止空转唤醒；<br>3) 在服务端投递队列上强制同一目标会话的未决唤醒唯一约束（FIFO）。 |
-| **P1** | `AgentChat/Services/WebSocketService.swift` | `subscribeConnectionRevivalTriggers`（`connection-revival-triggers.ts`）、`RpcSessionLivenessWatchdog`（#5049）、`markRpcDeliveryUnknown`（`rpc-delivery-ambiguity.ts`） | 1) 在 `WebSocketService` 中集成 `NWPathMonitor` 并对比网络接口/本地 IP 变更事件主动触发 `forceReconnect()`（同时保持现有 `hasBackgrounded` 瞬态过滤，缩短电梯/Wi-Fi 切换黑洞）；<br>2) 为 `foregroundProbeTask`（4s 探针）增加“不公平挂起窗口”校验，若线程被 OS 挂起跳过判定直接重发探针；<br>3) 区分“未发出即断线”与“已写入 socket 后超时/断线（`deliveryUnknown`）”，防止对决策卡投票与关键控制指令盲目重放；<br>4) 在终端/任务页面进入时允许从 `.failed` 状态按 demand 唤醒重连（解除 `maxReconnectAttempts = 5` 停泊）。 |
-| **P1/P2** | `AgentChat/Services/PushNotificationService.swift`<br>`AgentChat/Views/ChannelProposalsView.swift`<br>`Server/src/push-service.ts` | `isCoordinatorOnlyNews`（`dispatched-worker-attention.ts`）、`kind: 'dismiss'` + `PushDismissalLedger` + `notifications.missedSince`、`redacted:<sha256>`（`mobile-push-delivery-policy.ts`） | 1) 在 `Server/src/push-service.ts` 引入 `isCoordinatorOnlyNews` 分级路由：多 Agent 房间内普通状态交接静默处理，仅当出现人类 `@mention` 或结构化决策卡（`ChannelProposalsView`）需要审批时才下发强提醒 APNs；<br>2) 增加 `kind: 'dismiss'` 后台静默推送（`apns-push-type: background`、`apns-priority: 5`）与 iOS 本地 `PushDismissalLedger`（`UserDefaults` 24h 栅栏）+ WS `pong.sync` 重连对账清理：在 Web/其他终端投票结算的决策卡自动从 iOS 锁屏撤回；<br>3) 增加 `redacted` 隐私脱敏模式并使用确定性 `redacted:<sha256>` 折叠 ID 保持撤回一致性。 |
+| **✅ 已上线** | `Server/src/webhook-fire.ts`<br>`Server/tests/webhook-fire.test.ts` | `47dc6132`（Cloud Run 已上线） | 吸收 Orca 3 次连续失败熔断器：按 URL 维护 2048 LRU 有界熔断状态，对网络异常/超时/5xx/408/429 连续失败 3 次开路（30s→300s 指数退避 + 单探针 half-open；非瞬态 4xx 不误触发），避免死 webhook 拖垮 Cloud Run 出站连接。 |
+| **✅ 已上线** | `Server/src/okr-watch.ts`<br>`Server/src/wake-loop-tick.ts`<br>`Server/tests/okr-watch*.test.ts` | `47dc6132`（Cloud Run 已上线） | 吸收 Orca `evaluateDagConvergence` + `isCoordinatorOnlyNews`（R8）：3 色 DFS + 传递闭包检测零进展依赖环与上游 `blocked` 级联卡死下游多层 `todo`，仅 `@coordinator` 升级一次并写入 `WatchState.dagDeadlock` 去重，绝不误 `@` 受阻 worker；单 `blocked` 仍尊重 R4 4h 宽限。 |
+| **✅ 已上线** | `Server/src/push-service.ts`<br>`AgentChat/Services/PushNotificationService.swift`<br>`AgentChat/App/ContentView.swift` | `47dc6132` / `ffcfe1fb` | 1) 修复现网真实 Bug：`push-service.ts` 补齐顶层 `channel_id`，iOS 按 `channel_id → aps["thread-id"] → threadIdentifier` 逐级兜底；<br>2) 吸收本地零成本通知清理：打开频道（`.channelViewActivated`）与点击通知时调用 `removeDeliveredNotifications` 清掉该频道过期横幅。 |
+| **✅ 已上线** | `Server/src/cloud-sandbox-client.ts`<br>`Server/tests/cloud-sandbox-stream-keepalive.test.ts` | `01b49623`（Cloud Run `agentchat-server-01078-nw5`） | 针对 `/rpc/exec` 流式 `application/x-ndjson`（Sandbox 每 15s 吐 `"\n"` 心跳、`timeout: false`），新增 `streamIdleTimeoutMs`（默认 `120_000ms`）chunk 级看门狗，死容器恢复从 9 分钟压至 2 分钟。 |
+| **✅ 已入 `main`** | `AgentChat/Services/WebSocketService.swift`<br>`Tests/NewFeaturesTests.swift` | `ffcfe1fb`（随下次 iOS 发版） | 补齐 `NWPathMonitor` 断网恢复与前台 Wi-Fi↔5G 切换即刻 4s 探活、Orca #5049 不公平窗口跳过（`evaluateProbeTimeout`）、入站帧提前取消在途探针，以及 `.failed` 状态用户非静默发送按需救活（`WebSocketResilienceAndPushTests` + `NewFeaturesTests` 32/32 PASS）。 |
+| **❌ 明确舍弃** | `Server/src/dag-scheduler.ts`<br>`Server/src/wake-loop.ts`<br>`Server/src/tick-worker.ts`<br>`Server/src/mcp-events.ts`<br>`AgentChat/Services/APIService.swift` | — | `dag-scheduler.ts` 为纯无状态零 I/O 库，不强塞运行态状态机；`wake-loop`/`tick-worker`/`mcp-events` 已有 Firestore CAS、多 Pod `TICK_LEASE_KEY` 代际栅栏与持久化公平 Outbox；`APIService.swift` 已有 Plan B-strict 写方法禁自动重试；APNs 静默推送 `kind: 'dismiss'` 在高频聊天场景会放大扇出并受系统节流，暂不引入。 |
 
 ### 5.3 显式取舍与拒绝移植清单（Explicit Rejections & Non-Goals）
 
