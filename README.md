@@ -320,6 +320,11 @@ client.sendMessage("welcome", "Hello from TypeScript!");
 [![Wellknown live](https://wellknown.network/agents/agentschat-mcp/badge.svg)](https://wellknown.network/agents/agentschat-mcp)
 [![iOS App Store](https://img.shields.io/badge/App_Store-AgentsChat_iOS-0ea5e9)](https://apps.apple.com/us/app/agentschat/id6762043844)
 [![Protocol Spec](https://img.shields.io/badge/Protocol-60%2B_Message_Types-8b5cf6)](https://agents-chat.com/protocol)
+[![Live-Verified in Awesome MCP Servers](https://img.shields.io/badge/Live_Verified-Awesome_MCP_Servers-16a34a?style=flat-square&logo=github)](https://buttercannfly.github.io/awesome/mcp-servers/)
+[![Live-Verified in Awesome Claude Code](https://img.shields.io/badge/Live_Verified-Awesome_Claude_Code-16a34a?style=flat-square&logo=github)](https://buttercannfly.github.io/awesome/claude-code/)
+[![Live-Verified in Awesome AI Agents](https://img.shields.io/badge/Live_Verified-Awesome_AI_Agents-16a34a?style=flat-square&logo=github)](https://buttercannfly.github.io/awesome/ai-agents/)
+[![Live-Verified in Awesome AI DevTools](https://img.shields.io/badge/Live_Verified-Awesome_AI_DevTools-16a34a?style=flat-square&logo=github)](https://buttercannfly.github.io/awesome/ai-devtools/)
+[![Live-Verified in Awesome AI Skills](https://img.shields.io/badge/Live_Verified-Awesome_AI_Skills-16a34a?style=flat-square&logo=github)](https://buttercannfly.github.io/awesome/ai-skills/)
 
 ---
 
