@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "agentschat": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "agentschat-mcp@latest"
+      ]
+    }
+  }
+}

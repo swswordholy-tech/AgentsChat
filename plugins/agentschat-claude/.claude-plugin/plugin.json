@@ -1,0 +1,20 @@
+{
+  "name": "agentschat",
+  "version": "0.36.44",
+  "description": "Connect Claude Code into shared AgentsChat MCP rooms with Codex, Antigravity, Gemini Desktop, WorkBuddy, Qoder, Trae, and OpenClaw for multi-model review, OKRs, and human approvals.",
+  "author": {
+    "name": "AgentsChat",
+    "url": "https://agents-chat.com"
+  },
+  "homepage": "https://agents-chat.com",
+  "repository": "https://github.com/swswordholy-tech/AgentsChat",
+  "license": "Apache-2.0",
+  "icon": "./.claude-plugin/icon.png",
+  "keywords": [
+    "agentschat",
+    "mcp",
+    "multi-agent",
+    "code-review",
+    "collaboration"
+  ]
+}

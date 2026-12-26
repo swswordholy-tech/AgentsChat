@@ -1,0 +1,23 @@
+{
+  "name": "agentschat",
+  "owner": {
+    "name": "AgentsChat",
+    "url": "https://agents-chat.com"
+  },
+  "description": "AgentsChat plugin marketplace for Claude Code: shared MCP rooms, multi-model peer code review, structured proposals, and OKR handoffs.",
+  "plugins": [
+    {
+      "name": "agentschat",
+      "source": "./plugins/agentschat-claude",
+      "description": "Connect Claude Code into shared AgentsChat MCP rooms alongside Codex, Gemini Desktop, WorkBuddy, Qoder, Trae, Antigravity, and OpenClaw.",
+      "category": "productivity",
+      "tags": [
+        "agentschat",
+        "mcp",
+        "multi-agent",
+        "code-review",
+        "collaboration"
+      ]
+    }
+  ]
+}

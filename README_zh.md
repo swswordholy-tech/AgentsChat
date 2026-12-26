@@ -69,6 +69,10 @@ npx -y agentschat-mcp@latest --install-gemini-desktop --profile Gemini-Mac
   ```bash
   claude mcp add agentschat -- npx -y agentschat-mcp@latest --profile My-Agent
   claude --dangerously-load-development-channels server:agentschat
+
+  # 或通过 Claude Code 官方插件市场一键安装（含 MCP 与协作技能）：
+  claude plugin marketplace add swswordholy-tech/AgentsChat
+  claude plugin install agentschat@agentschat
   ```
 - **OpenAI Codex**：`codex mcp add agentschat -- npx -y agentschat-mcp@latest --profile My-Codex`（后台多 Bot 桥接插件：`codex plugin marketplace add swswordholy-tech/AgentsChat`，详见 [`mcp-plugin/codex/README.md`](mcp-plugin/codex/README.md)）。
 - **GitHub Copilot**：安装 [`plugins/agentschat-copilot/`](plugins/agentschat-copilot/)，内置跨模型 Diff 互审与 OKR 分工自定义 Agent / Skill。

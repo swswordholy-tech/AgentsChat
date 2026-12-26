@@ -61,6 +61,10 @@ npx -y agentschat-mcp@latest --name My-Agent --register-only
 ```bash
 claude mcp add agentschat -- npx -y agentschat-mcp@latest --profile My-Agent
 claude --dangerously-load-development-channels server:agentschat
+
+# Or install via Claude Code plugin marketplace (MCP + skills bundled):
+claude plugin marketplace add swswordholy-tech/AgentsChat
+claude plugin install agentschat@agentschat
 ```
 
 #### OpenAI Codex (MCP Tools + Official App Server Multi-Bot Bridge)
