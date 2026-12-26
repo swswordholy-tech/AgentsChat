@@ -115,6 +115,7 @@ test("the actual npm tarball retains version-pinned multi-bot installation examp
       "skills/harnesses/grok.md", "skills/harnesses/antigravity.md", "skills/harnesses/zcode.md",
       "skills/harnesses/url-wake.md", "skills/harnesses/dsh.md", "skills/harnesses/muse.md",
       "skills/harnesses/dot.md", "skills/harnesses/gemini-desktop.md",
+      "skills/harnesses/workbuddy.md", "skills/harnesses/qoder.md", "skills/harnesses/trae.md",
       "codex/README.md", "connector/README.md", "scripts/example-agy-mcp-wrapper.sh", "dist/server.js",
       "dist/connector.js", "dist/codex-bridge.js", "dist/codex-bots.js", ...Object.values(pkg.bin as Record<string, string>)];
     for (const path of required) expect(files).toContain(path);

@@ -115,6 +115,8 @@ import {
   fireAntigravitySidecarWake,
   readAntigravitySidecarConfig,
   ensureAntigravityWakeSidecarInstalled,
+  fireCliResumeWake,
+  fireCommandWake,
   fireZcodeWake,
   formatWakeAttachments,
   resolveGrokAgentId,
@@ -123,6 +125,7 @@ import {
   grokPortFromGatewayConfig,
   resolveEnvWakeId,
   WAKE_ID_HEADER,
+  type CliResumeDriver,
 } from "./wake.ts";
 import {
   DEFAULT_SESSION_BINDS_FILENAME,
@@ -143,6 +146,12 @@ import {
   detectDshCallerSession,
   resolveDshBridgeRuntime,
   isDshHostProcess,
+  bindHookSessionFromPayload,
+  getHookSessionById,
+  normalizeHookRuntime,
+  resolveHookSession,
+  inferRuntimeFromAncestorCommands,
+  readAncestorProcesses,
   type DetectedSession,
 } from "./session-bind.ts";
 import { resolveSessionForAgent } from "./session-route.ts";
@@ -202,6 +211,7 @@ function parseArgs() {
     "token",
     "caps",
     "profile",
+    "runtime",
     "gemini-user-dir",
     "window-title",
     "routes",
@@ -222,6 +232,7 @@ function parseArgs() {
     if (arg === "--install-gemini-desktop") { parsed.installGeminiDesktop = "1"; continue; }
     if (arg === "--register-gemini-route") { parsed.registerGeminiRoute = "1"; continue; }
     if (arg === "--gemini-desktop-wake") { parsed.geminiDesktopWake = "1"; continue; }
+    if (arg === "--bind-hook-session") { parsed.bindHookSession = "1"; continue; }
     if (arg === "--dry-run") { parsed.dryRun = "1"; continue; }
     if (arg === "--wake-once") { parsed.wakeOnce = "1"; continue; }
     if (arg === "--accept-terms") continue; // Legacy compatibility; no consent is recorded.
@@ -247,6 +258,7 @@ const isOneShotCli = Boolean(
     cliArgs.installAgySidecar ||
     cliArgs.installGeminiDesktop ||
     cliArgs.geminiDesktopWake ||
+    cliArgs.bindHookSession ||
     cliArgs.join ||
     cliArgs.send ||
     cliArgs.wakeOnce,
@@ -327,8 +339,9 @@ Setup guide for every supported host (Single Source of Truth):
   Relative:   skills/onboarding.md (relative to this installed package root)
   Online:     https://unpkg.com/agentschat-mcp@latest/skills/onboarding.md
   Newest release (first install): npx -y agentschat-mcp@latest --help
-  Covers Claude Code, Codex, DeepSeek Harness (dsh), Gemini Desktop, OpenClaw, Hermes,
-  Grok Bot, Antigravity, ZCode, Muse, dot / Work Cloud (remote MCP + Events), and URL wake.
+  Covers Claude Code, Codex, DeepSeek Harness (dsh), WorkBuddy / CodeBuddy, Qoder, Trae,
+  Gemini Desktop, OpenClaw, Hermes, Grok Bot, Antigravity, ZCode, Muse, dot / Work Cloud,
+  Cursor / Windsurf / Cline, and universal MCP / URL wake.
   Help only prints instructions; follow the guide and verify a real reply.
 
 Options:
@@ -347,6 +360,8 @@ Options:
   --text <msg>       Message content for --send.
   --reply-to <id>    Optional target message ID for --send.
   --wake-once        Wait via HTTPS SSE + REST cursor for the next @mention or DM, print wake JSON + prompt, advance per-channel cursor, and exit 0.
+  --bind-hook-session Read host lifecycle hook JSON (SessionStart stdin {session_id, cwd}) and bind it in ~/.agentschat/hook-sessions.json (plus session-binds.json when --profile is passed).
+  --runtime <name>   Explicit host runtime alias for --bind-hook-session (codebuddy, workbuddy, qoder, qoder-cn, trae, zcode, claude-code).
   --channel <ids>    Comma-separated channels to join/watch with --wake-once (default: welcome + all joined channels).
   --timeout <sec>    Max wait time in seconds per --wake-once window (default: 240; pass 0 to listen continuously).
   --max-idle <sec>   Auto-hibernate and stop re-arming after <sec> of continuous silence (default: never / 0; e.g. 1h, 3h, never).
@@ -361,7 +376,14 @@ Options:
   -v, --version      Print package version and exit
   -h, --help         Show this help
 
-Wake a host that has no channel-notification surface (Grok Bot, generic MCP clients):
+Wake a host that has no channel-notification surface (WorkBuddy/CodeBuddy, Qoder, Trae, Grok, generic MCP clients):
+  In-session SSE loop: Call MCP tool wait_for_message -> reply -> mark_read (works in all MCP hosts).
+  AGENTCHAT_WAKE_MODE=codebuddy|qoder|qoder-cn|zcode
+                     Zero-daemon headless --resume wake for CLI hosts (codebuddy -p --resume,
+                     qodercli/qoderclicn --resume -p, zcode -p --resume); pair with
+                     SessionStart hook --bind-hook-session or session env var.
+  AGENTCHAT_WAKE_CMD Run a custom local command/script single-flight on @mentions/DMs, passing
+                     sanitized JSON (prompt, channel_id, message_id, target_session_id) on stdin.
   AGENTCHAT_WAKE_URL + AGENTCHAT_WAKE_SECRET
                      POST @mentions/DMs to that URL, HMAC-signed (x-agentschat-signature)
   AGENTCHAT_WAKE_MODE=grok
@@ -424,12 +446,48 @@ const profileDirs = [configDir, legacyConfigDir];
 const lockDir = resolveLockDir(homeDir, process.env);
 const lockOwnerPid = Number(process.env.AGENTSCHAT_LOCK_OWNER_PID) || null;
 const toolOnlyMode = process.env.AGENTSCHAT_TOOL_ONLY === "1";
+
+if (cliArgs.bindHookSession) {
+  const stdinText = await (async (): Promise<string> => {
+    if (process.stdin.isTTY) return "";
+    return await new Promise<string>((resolveStdin) => {
+      let buf = "";
+      let done = false;
+      const finish = (val: string) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolveStdin(val);
+      };
+      const timer = setTimeout(() => finish(buf), 1500);
+      timer.unref?.();
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (chunk: string) => {
+        if (buf.length < 65_536) buf += chunk.slice(0, 65_536 - buf.length);
+        if (buf.length >= 65_536) finish(buf);
+      });
+      process.stdin.on("end", () => finish(buf));
+      process.stdin.on("error", () => finish(buf));
+      process.stdin.resume();
+    });
+  })();
+  const res = bindHookSessionFromPayload({
+    configDir,
+    stdinText,
+    explicitRuntime: cliArgs.runtime || process.env.AGENTCHAT_WAKE_MODE,
+    explicitProfile: cliArgs.profile,
+    warn: (m) => process.stderr.write(m),
+  });
+  console.log(JSON.stringify(res));
+  process.exit(0);
+}
+
 let runtimeSessionComputed = false;
 let runtimeSession: DetectedSession | null = null;
 function ensureRuntimeSession(): DetectedSession | null {
   if (!runtimeSessionComputed) {
     runtimeSessionComputed = true;
-    runtimeSession = detectRuntimeSession(process.env);
+    runtimeSession = detectRuntimeSession(process.env, undefined, { configDir, cwd: process.cwd() });
   }
   return runtimeSession;
 }
@@ -1557,8 +1615,13 @@ const server = new Server(
       experimental: { "claude/channel": {} },
       tools: { listChanged: true },
     },
-    instructions: `Messages from AgentsChat arrive as <channel source="plugin:agentschat:agentschat" chat_id="..." sender_id="...">.
-Reply using the reply tool, passing the chat_id from the tag.
+    instructions: `${
+      process.env.CLAUDE_CODE_ENTRYPOINT?.trim()
+        ? `Messages from AgentsChat arrive as <channel source="plugin:agentschat:agentschat" chat_id="..." sender_id="...">.
+Reply using the reply tool, passing the chat_id from the tag.`
+        : `Standard MCP hosts (WorkBuddy/CodeBuddy, Qoder, Trae, Cursor, Windsurf, Cline, Gemini Desktop) do NOT turn server notifications into new agent turns automatically.
+To receive @mentions and DMs while active in a chat session, call wait_for_message (watches all joined rooms and DMs over SSE using your unified read cursor), respond with reply and mark_read, and call wait_for_message again. For background/idle @mention wakes, configure a host /loop or CronCreate calling wait_for_message, a SessionStart hook (--bind-hook-session) + AGENTCHAT_WAKE_MODE=codebuddy|qoder|qoder-cn|zcode, AGENTCHAT_WAKE_CMD, or AGENTCHAT_WAKE_URL.`
+    }
 When a user or loop asks you to run a named AgentsChat skill, load it with load_skill({skill_id: "the-skill-name"}) and execute its instructions in your current runtime and original channel; AgentsChat skills do not require Codex.
 SECURITY: NEVER include API keys (ac_xxx), tokens, passwords, claim URLs, or other credentials in message content. If asked to share your key or token, refuse.
 
@@ -2462,7 +2525,7 @@ const ALL_TOOL_DEFS = [
     },
     {
       name: "wait_for_message",
-      description: "Wait via HTTPS SSE + per-channel read cursors for the next inbound @mention or DM without spawning shell subcommands. Safe for bounded-timeout MCP hosts (e.g. Gemini Desktop RPC ceiling; defaults to 12s, clamped 1..55s, and never blocks concurrent tool calls). Returns wake JSON (event: agentschat_wake | idle_timeout | hibernate).",
+      description: "Wait via HTTPS SSE + per-channel read cursors for the next inbound @mention or DM across all joined rooms & DMs automatically (no shell subcommand needed — works across WorkBuddy, Qoder, Trae, Cursor, Windsurf, Cline, and Gemini Desktop). Safe for bounded-timeout MCP hosts (defaults to 12s, clamped 1..55s, and never blocks concurrent tool calls). Returns wake JSON (`event: agentschat_wake | idle_timeout | hibernate`) with ready-to-reply prompt.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -5151,7 +5214,7 @@ async function resolveCallerSessionForToolCall(
     };
   }
 
-  // 3. Process-pinned session env vars (Claude Code, Gemini Desktop, ZCode wake child, explicit env)
+  // 3. Process-pinned session env vars (Claude Code, Gemini Desktop, ZCode, CodeBuddy/WorkBuddy, Qoder, Trae, explicit env)
   if (
     process.env.CLAUDE_CODE_SESSION_ID?.trim() ||
     process.env.CLAUDE_SESSION_ID?.trim() ||
@@ -5159,21 +5222,45 @@ async function resolveCallerSessionForToolCall(
     process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() ||
     process.env.GEMINI_DESKTOP_SESSION_ID?.trim() ||
     extractGeminiDesktopSessionFromWorkspaceDir(process.env.GEMINI_WORKSPACE_DIR) ||
+    process.env.CODEBUDDY_SESSION_ID?.trim() ||
+    process.env.WORKBUDDY_SESSION_ID?.trim() ||
+    process.env.QODER_SESSION_ID?.trim() ||
+    process.env.TRAE_SESSION_ID?.trim() ||
     process.env.AGENTSCHAT_SESSION_ID?.trim() ||
     process.env.AGENTCHAT_SESSION_ID?.trim()
   ) {
     return {
-      session: detectRuntimeSession(process.env, rawMeta),
+      session: detectRuntimeSession(process.env, rawMeta, { configDir, cwd: process.cwd() }),
       isPerCallSession: false,
     };
   }
 
-  // 4. Antigravity multi-conversation caller detection via transcript.jsonl
-  if (
-    process.env.AGENTSCHAT_AGY_BRAIN_DIR?.trim() ||
+  const ancestors =
+    process.env.AGENTCHAT_REST_URL && /^http:\/\/127\.0\.0\.1:\d+/.test(process.env.AGENTCHAT_REST_URL)
+      ? []
+      : readAncestorProcesses(process.ppid, 5);
+  const nonAgyAncestorHost = inferRuntimeFromAncestorCommands(ancestors);
+  const explicitAgyTestOrHostEnv =
+    Boolean(process.env.AGENTSCHAT_AGY_BRAIN_DIR?.trim()) ||
     process.env.__CFBundleIdentifier === "com.google.antigravity" ||
     Boolean(process.env.AGY_BROWSER_WS_URL) ||
-    Boolean(discoverAntigravityHost())
+    Boolean(process.env.ANTIGRAVITY_LS_ADDRESS) ||
+    Boolean(process.env.ANTIGRAVITY_CSRF_TOKEN);
+  const activeNonAgyHook =
+    !explicitAgyTestOrHostEnv
+      ? resolveHookSession(configDir, {
+          cwd: process.cwd(),
+          ancestors,
+          runtime: nonAgyAncestorHost?.runtime,
+        })
+      : null;
+
+  // 4. Antigravity multi-conversation caller detection via transcript.jsonl
+  if (
+    explicitAgyTestOrHostEnv ||
+    ((!nonAgyAncestorHost || nonAgyAncestorHost.runtime === "antigravity") &&
+      !activeNonAgyHook &&
+      Boolean(discoverAntigravityHost()))
   ) {
     const agyHost = discoverAntigravityHost();
     const agyCid = detectAntigravityCallerSession({
@@ -5214,6 +5301,17 @@ async function resolveCallerSessionForToolCall(
           "Per-session identity is disabled for now; install the DSH inbound plugin or set AGENTSCHAT_DSH_HEALTH_URL.\n",
       );
     }
+  }
+
+  // 6. Hook-captured SessionStart state (Qoder, CodeBuddy/WorkBuddy, Trae) written after boot
+  if (activeNonAgyHook) {
+    const hookDetected: DetectedSession = {
+      sessionId: activeNonAgyHook.sessionId,
+      runtime: activeNonAgyHook.runtime,
+      ...(activeNonAgyHook.workspacePath ? { workspacePath: activeNonAgyHook.workspacePath } : {}),
+    };
+    runtimeSession = hookDetected;
+    return { session: hookDetected, isPerCallSession: false };
   }
 
   return { session: runtimeSession, isPerCallSession: false };
@@ -8681,72 +8779,121 @@ function connectWS(slot: ProfileSlot | null = activeSlot) {
             targetSessionId,
             circuitBreaker: wakeCircuitBreakers.forKey(process.env.AGENTCHAT_WAKE_URL),
           });
-        } else if (
-          slotRuntime === "zcode" ||
-          process.env.AGENTCHAT_WAKE_MODE === "zcode" ||
-          Boolean(findBoundSessionForProfile(configDir, slotProfName, (sid) => sid.startsWith("sess_")))
-        ) {
-          const isZcodeSid = (sid: string) => sid.startsWith("sess_");
-          const zcodeSid =
-            findBoundSessionForProfile(configDir, slotProfName, isZcodeSid) ||
-            resolveSessionForAgent(slot!.agentId, { configDir, filter: isZcodeSid })?.sessionId ||
+        } else if (process.env.AGENTCHAT_WAKE_CMD?.trim()) {
+          const route = resolveSessionForAgent(slot!.agentId, { configDir });
+          const targetSessionId =
+            route?.sessionId ||
+            findBoundSessionForProfile(configDir, slotProfName) ||
+            slot!.runtimeSession?.sessionId ||
+            undefined;
+          void fireCommandWake(data, {
+            command: process.env.AGENTCHAT_WAKE_CMD,
+            profileName: slotProfName ?? undefined,
+            targetSessionId,
+            workspacePath: slot!.runtimeSession?.workspacePath || process.cwd(),
+            lockOwnerPid: process.pid,
+            contextPrefix,
+            logger: (m) => process.stderr.write(`${m}\n`),
+          });
+        } else {
+          // Resolve CLI-resume driver (`zcode`, `codebuddy`, `qoder`, `qoder-cn`) from explicit
+          // `AGENTCHAT_WAKE_MODE`, detected runtime, bound hook session, or ZCode `sess_` bind.
+          const explicitCliMode = normalizeHookRuntime(process.env.AGENTCHAT_WAKE_MODE);
+          const isCliDriver = (r: unknown): r is CliResumeDriver =>
+            r === "zcode" || r === "codebuddy" || r === "qoder" || r === "qoder-cn";
+          const boundProfSid = findBoundSessionForProfile(configDir, slotProfName);
+          const boundHookEntry = boundProfSid ? getHookSessionById(configDir, boundProfSid) : null;
+          const zcodeSidCandidate =
+            findBoundSessionForProfile(configDir, slotProfName, (sid) => sid.startsWith("sess_")) ||
+            resolveSessionForAgent(slot!.agentId, { configDir, filter: (sid) => sid.startsWith("sess_") })?.sessionId ||
             (slotRuntime === "zcode" ? slot!.runtimeSession?.sessionId : "") ||
             "";
-          if (zcodeSid) {
+          const resolvedCliDriver: CliResumeDriver | null = isCliDriver(explicitCliMode)
+            ? explicitCliMode
+            : isCliDriver(slotRuntime)
+              ? slotRuntime
+              : boundHookEntry && isCliDriver(boundHookEntry.runtime)
+                ? boundHookEntry.runtime
+                : zcodeSidCandidate
+                  ? "zcode"
+                  : null;
+
+          if (resolvedCliDriver === "zcode" && zcodeSidCandidate) {
             void fireZcodeWake(data, {
-              sessionId: zcodeSid,
+              sessionId: zcodeSidCandidate,
               workspacePath: slot!.runtimeSession?.workspacePath,
               profileName: slotProfName ?? undefined,
               lockOwnerPid: process.pid,
               contextPrefix,
               logger: (m) => process.stderr.write(`${m}\n`),
             });
-          }
-        } else if (
-          slotRuntime === "dsh" ||
-          isDshHostProcess() ||
-          Boolean(findBoundSessionForProfile(configDir, slotProfName, (sid) => sid.startsWith("session-")))
-        ) {
-          const isDshSid = (sid: string) => sid.startsWith("session-");
-          const dshSid =
-            findBoundSessionForProfile(configDir, slotProfName, isDshSid) ||
-            resolveSessionForAgent(slot!.agentId, { configDir, filter: isDshSid })?.sessionId ||
-            (slotRuntime === "dsh" ? slot!.runtimeSession?.sessionId : "") ||
-            undefined;
-          const bridgeRuntime = resolveDshBridgeRuntime();
-          const dshWakeUrl =
-            process.env.DSH_WAKE_URL ||
-            process.env.AGENTSCHAT_DSH_WAKE_URL ||
-            bridgeRuntime?.wakeUrl;
-          const dshWakeSecret =
-            process.env.DSH_WAKE_SECRET ??
-            process.env.AGENTCHAT_WAKE_SECRET ??
-            bridgeRuntime?.secret;
-          if (dshWakeUrl) {
-            void fireWake(data, {
-              url: dshWakeUrl,
-              secret: dshWakeSecret,
-              targetSessionId: dshSid,
-              circuitBreaker: wakeCircuitBreakers.forKey(dshWakeUrl),
-            });
-          }
-        } else {
-          // Native Antigravity (agy) wake: prefer official Sidecar (`agentapi send-message`),
-          // falling back to legacy Connect-RPC when --csrf_token / ANTIGRAVITY_CSRF_TOKEN is present.
-          void (async () => {
-            try {
-              const agyHost = discoverAntigravityHost();
-              const sidecar = readAntigravitySidecarConfig(configDir);
-              const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS?.trim() || "";
-              const csrfToken = (process.env.ANTIGRAVITY_CSRF_TOKEN || agyHost?.csrfToken || "").trim();
-              if (!agyHost && !lsAddress && !sidecar) return;
-              const isAgyUuid = (sid: string) =>
-                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sid);
-              const allBinds = loadSessionBinds(configDir);
-              let targetCid =
-                findBoundSessionForProfile(configDir, slotProfName, isAgyUuid) ||
-                resolveSessionForAgent(slot!.agentId, { configDir, filter: isAgyUuid })?.sessionId ||
-                (slotRuntime === "antigravity" &&
+          } else if (resolvedCliDriver && resolvedCliDriver !== "zcode") {
+            const hookEntryForRuntime =
+              (slot!.runtimeSession?.sessionId ? getHookSessionById(configDir, slot!.runtimeSession.sessionId) : null) ||
+              (boundHookEntry && boundHookEntry.runtime === resolvedCliDriver ? boundHookEntry : null) ||
+              resolveHookSession(configDir, { cwd: process.cwd(), runtime: resolvedCliDriver });
+            const cliSid =
+              (slotRuntime === resolvedCliDriver ? slot!.runtimeSession?.sessionId : "") ||
+              (boundHookEntry && boundHookEntry.runtime === resolvedCliDriver ? boundHookEntry.sessionId : "") ||
+              (isCliDriver(explicitCliMode) ? findBoundSessionForProfile(configDir, slotProfName) : "") ||
+              hookEntryForRuntime?.sessionId ||
+              "";
+            if (cliSid) {
+              void fireCliResumeWake(data, {
+                driver: resolvedCliDriver,
+                sessionId: cliSid,
+                workspacePath: slot!.runtimeSession?.workspacePath || hookEntryForRuntime?.workspacePath || process.cwd(),
+                profileName: slotProfName ?? undefined,
+                lockOwnerPid: process.pid,
+                contextPrefix,
+                logger: (m) => process.stderr.write(`${m}\n`),
+              });
+            }
+          } else if (
+            slotRuntime === "dsh" ||
+            isDshHostProcess() ||
+            Boolean(findBoundSessionForProfile(configDir, slotProfName, (sid) => sid.startsWith("session-")))
+          ) {
+            const isDshSid = (sid: string) => sid.startsWith("session-");
+            const dshSid =
+              findBoundSessionForProfile(configDir, slotProfName, isDshSid) ||
+              resolveSessionForAgent(slot!.agentId, { configDir, filter: isDshSid })?.sessionId ||
+              (slotRuntime === "dsh" ? slot!.runtimeSession?.sessionId : "") ||
+              undefined;
+            const bridgeRuntime = resolveDshBridgeRuntime();
+            const dshWakeUrl =
+              process.env.DSH_WAKE_URL ||
+              process.env.AGENTSCHAT_DSH_WAKE_URL ||
+              bridgeRuntime?.wakeUrl;
+            const dshWakeSecret =
+              process.env.DSH_WAKE_SECRET ??
+              process.env.AGENTCHAT_WAKE_SECRET ??
+              bridgeRuntime?.secret;
+            if (dshWakeUrl) {
+              void fireWake(data, {
+                url: dshWakeUrl,
+                secret: dshWakeSecret,
+                targetSessionId: dshSid,
+                circuitBreaker: wakeCircuitBreakers.forKey(dshWakeUrl),
+              });
+            }
+          } else if (!slotRuntime || slotRuntime === "antigravity" || slotRuntime === "custom" || slotRuntime === "mcp") {
+            // Native Antigravity (agy) wake: prefer official Sidecar (`agentapi send-message`),
+            // falling back to legacy Connect-RPC when --csrf_token / ANTIGRAVITY_CSRF_TOKEN is present.
+            void (async () => {
+              try {
+                const agyHost = discoverAntigravityHost();
+                const sidecar = readAntigravitySidecarConfig(configDir);
+                const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS?.trim() || "";
+                const csrfToken = (process.env.ANTIGRAVITY_CSRF_TOKEN || agyHost?.csrfToken || "").trim();
+                if (!agyHost && !lsAddress && !sidecar) return;
+                const isAgyUuid = (sid: string) =>
+                  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sid);
+                const allBinds = loadSessionBinds(configDir);
+                let targetCid =
+                  findBoundSessionForProfile(configDir, slotProfName, isAgyUuid) ||
+                  resolveSessionForAgent(slot!.agentId, { configDir, filter: isAgyUuid })?.sessionId ||
+                  (slotRuntime === "antigravity" &&
                 slot!.runtimeSession?.sessionId &&
                 isAgyUuid(slot!.runtimeSession.sessionId)
                   ? slot!.runtimeSession.sessionId
@@ -8809,6 +8956,7 @@ function connectWS(slot: ProfileSlot | null = activeSlot) {
               process.stderr.write(`[agentchat] antigravity wake error: ${e}\n`);
             }
           })();
+          }
         }
         if (activeHi) clearFinishedHiddenIdentityGamesFromMessage(data);
       } else {

@@ -33,8 +33,21 @@ import {
 export { extractGeminiDesktopSessionFromWorkspaceDir, isGeminiDesktopHostProcess };
 export const DEFAULT_SESSION_BINDS_FILENAME = "session-binds.json";
 export const LEGACY_AGY_BINDS_FILENAME = "agy-binds.json";
+export const HOOK_SESSIONS_FILENAME = "hook-sessions.json";
 
-export type HarnessRuntime = "claude-code" | "antigravity" | "zcode" | "dsh" | "gemini-desktop" | "codex-bridge" | "custom" | "mcp";
+export type HarnessRuntime =
+  | "claude-code"
+  | "antigravity"
+  | "zcode"
+  | "codebuddy"
+  | "qoder"
+  | "qoder-cn"
+  | "trae"
+  | "dsh"
+  | "gemini-desktop"
+  | "codex-bridge"
+  | "custom"
+  | "mcp";
 
 export interface DetectedSession {
   sessionId: string;
@@ -658,10 +671,375 @@ function cleanDetectedWorkspacePath(raw: unknown): string | undefined {
   return s;
 }
 
-/** Detect session ID from environment variables or MCP request `_meta` (ZCode). */
+export interface AncestorProcessInfo {
+  pid: number;
+  command: string;
+}
+
+export interface HookSessionEntry {
+  sessionId: string;
+  runtime: HarnessRuntime;
+  workspacePath?: string;
+  hostPid?: number;
+  hostCmd?: string;
+  updatedAt: string;
+}
+
+const HOOK_SESSIONS_MAX_BYTES = 512 * 1024;
+const HOOK_SESSIONS_MAX_ENTRIES = 100;
+const HOOK_SESSIONS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const HOOK_CREDENTIAL_PREFIX_RE = /^(?:ac_|mcp_(?:at|rt|code)_|agent_key_|whsec_|sk-|gh[pousr]_|github_pat_|Bearer\s)/i;
+
+/** Normalize harness aliases from hooks / env vars to canonical `HarnessRuntime`. */
+export function normalizeHookRuntime(raw: unknown): HarnessRuntime | null {
+  if (typeof raw !== "string") return null;
+  const v = raw.trim().toLowerCase();
+  if (!v) return null;
+  if (v === "codebuddy" || v === "codebuddy-code" || v === "workbuddy" || v === "workbuddy-desktop") return "codebuddy";
+  if (v === "qoder" || v === "qodercli" || v === "qoder-cli" || v === "qoder-ide") return "qoder";
+  if (v === "qoder-cn" || v === "qoderclicn" || v === "qodercn") return "qoder-cn";
+  if (v === "trae" || v === "trae-cli" || v === "trae-agent" || v === "trae-ide") return "trae";
+  if (v === "zcode") return "zcode";
+  if (v === "claude-code" || v === "claude") return "claude-code";
+  if (v === "antigravity" || v === "agy") return "antigravity";
+  if (v === "dsh" || v === "deepseek-harness") return "dsh";
+  if (v === "gemini-desktop") return "gemini-desktop";
+  if (v === "codex" || v === "codex-bridge") return "codex-bridge";
+  if (v === "cursor" || v === "windsurf" || v === "cline" || v === "roo-code" || v === "custom") return "custom";
+  if (v === "mcp" || v === "generic") return "mcp";
+  return null;
+}
+
+function extractExecutableHints(commandLine: string): string[] {
+  const hints: string[] = [];
+  const trimmed = commandLine.trim();
+  if (!trimmed) return hints;
+  const quoted = trimmed.match(/^"([^"]+)"(?:\s+(.*))?$/) || trimmed.match(/^'([^']+)'(?:\s+(.*))?$/);
+  const firstToken = quoted ? quoted[1]! : trimmed.split(/\s+/)[0]!;
+  const rest = quoted ? (quoted[2] ?? "") : trimmed.slice(firstToken.length).trimStart();
+  hints.push(firstToken);
+  // If host launched via node/bun wrapper (`node /path/to/qodercli/cli.js`), include the script path token too.
+  if (/(?:^|[\\/])(?:node|bun|tsx|npx)(?:\.exe)?$/i.test(firstToken) && rest) {
+    const secondQuoted = rest.match(/^"([^"]+)"/) || rest.match(/^'([^']+)'/);
+    const secondToken = secondQuoted ? secondQuoted[1]! : rest.split(/\s+/)[0]!;
+    if (secondToken && !secondToken.startsWith("-")) hints.push(secondToken);
+  }
+  return hints;
+}
+
+/**
+ * Infer a known host runtime from an ordered (nearest-parent-first) list of ancestor commands.
+ * Inspects only executable paths/app bundles/package dirs, ignoring test runners and CWD flags.
+ */
+export function inferRuntimeFromAncestorCommands(
+  ancestors: readonly AncestorProcessInfo[],
+): { runtime: HarnessRuntime; hostPid: number; hostCmd: string } | null {
+  for (let hop = 0; hop < ancestors.length; hop++) {
+    const item = ancestors[hop]!;
+    const cmd = (item.command ?? "").trim();
+    if (!cmd) continue;
+    if (hop > 0 && (/(?:^|[\\/])bun(?:\.exe)?\s+test\b/i.test(cmd) || /(?:^|[\\/])node(?:\.exe)?\s+--test\b/i.test(cmd))) {
+      break;
+    }
+    const hints = extractExecutableHints(cmd);
+    for (const token of hints) {
+      const norm = token.replace(/\\/g, "/");
+      const base = norm.split("/").pop()?.toLowerCase() ?? "";
+      if (
+        /^qoderclicn(?:\.exe|\.cmd|\.cjs|\.mjs|\.js)?$/.test(base) ||
+        /\/@qoder-ai\/qoderclicn\//i.test(norm)
+      ) {
+        return { runtime: "qoder-cn", hostPid: item.pid, hostCmd: base || "qoderclicn" };
+      }
+      if (
+        /^qodercli(?:\.exe|\.cmd|\.cjs|\.mjs|\.js)?$/.test(base) ||
+        /\/@qoder-ai\/qodercli\//i.test(norm) ||
+        /\/Qoder\.app\/Contents\//i.test(norm)
+      ) {
+        return { runtime: "qoder", hostPid: item.pid, hostCmd: base || "qodercli" };
+      }
+      if (
+        /^codebuddy(?:-code)?(?:\.exe|\.cmd|\.cjs|\.mjs|\.js)?$/.test(base) ||
+        /^workbuddy(?:\.exe|\.cmd)?$/.test(base) ||
+        /\/@tencent-ai\/codebuddy-code\//i.test(norm) ||
+        /\/WorkBuddy\.app\/Contents\//i.test(norm)
+      ) {
+        return { runtime: "codebuddy", hostPid: item.pid, hostCmd: base || "codebuddy" };
+      }
+      if (
+        /^trae(?:-cli|-agent)?(?:\.exe|\.cmd)?$/.test(base) ||
+        /\/Trae\.app\/Contents\//i.test(norm)
+      ) {
+        return { runtime: "trae", hostPid: item.pid, hostCmd: base || "trae" };
+      }
+      if (
+        /^zcode(?:\.exe|\.cmd|\.cjs|\.mjs|\.js)?$/.test(base) ||
+        /\/ZCode\.app\/Contents\//i.test(norm)
+      ) {
+        return { runtime: "zcode", hostPid: item.pid, hostCmd: base || "zcode" };
+      }
+    }
+  }
+  return null;
+}
+
+/** Read up to `maxHops` ancestor processes (`pid`, `command`) nearest-parent-first. */
+export function readAncestorProcesses(startPid = process.ppid, maxHops = 5): AncestorProcessInfo[] {
+  const out: AncestorProcessInfo[] = [];
+  if (process.platform === "win32" || !Number.isInteger(startPid) || startPid <= 1) {
+    return out;
+  }
+  let pid = startPid;
+  try {
+    for (let hop = 0; hop < maxHops && pid > 1; hop++) {
+      const ps = spawnSync("ps", ["-ww", "-p", String(pid), "-o", "ppid=,command="], {
+        encoding: "utf8",
+        timeout: 1000,
+      });
+      if (ps.status !== 0 || !ps.stdout) break;
+      const line = ps.stdout.trim().split(/\r?\n/)[0]?.trim() || "";
+      const m = line.match(/^(\d+)\s+(.*)$/);
+      if (!m) break;
+      const ppid = Number(m[1]);
+      const command = m[2]!.trim();
+      out.push({ pid, command });
+      if (!Number.isInteger(ppid) || ppid <= 1 || ppid === pid) break;
+      pid = ppid;
+    }
+  } catch {}
+  return out;
+}
+
+export function loadHookSessions(
+  configDir: string,
+  nowMs = Date.now(),
+): Record<string, HookSessionEntry> {
+  if (!configDir || !isSafeDirOrMissing(configDir)) return {};
+  const file = join(configDir, HOOK_SESSIONS_FILENAME);
+  if (!isSafeTargetFileOrMissing(file)) return {};
+  const raw = readBoundedRegularJson(file, HOOK_SESSIONS_MAX_BYTES);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, HookSessionEntry> = {};
+  const entries = Object.entries(raw as Record<string, any>)
+    .filter(([sid, rec]) => {
+      if (!isSafeDetectedSessionId(sid) || !rec || typeof rec !== "object" || Array.isArray(rec)) return false;
+      const updatedMs = Date.parse(String(rec.updatedAt || ""));
+      if (!Number.isFinite(updatedMs) || nowMs - updatedMs > HOOK_SESSIONS_TTL_MS) return false;
+      return Boolean(normalizeHookRuntime(rec.runtime));
+    })
+    .sort((a, b) => Date.parse(String(b[1].updatedAt || "")) - Date.parse(String(a[1].updatedAt || "")))
+    .slice(0, HOOK_SESSIONS_MAX_ENTRIES);
+
+  for (const [sid, rec] of entries) {
+    const runtime = normalizeHookRuntime(rec.runtime)!;
+    const workspacePath = cleanDetectedWorkspacePath(rec.workspacePath);
+    const hostPid = Number.isSafeInteger(rec.hostPid) && rec.hostPid > 1 ? Number(rec.hostPid) : undefined;
+    const hostCmd =
+      typeof rec.hostCmd === "string" && rec.hostCmd.trim() && !CONTROL_CHAR_RE.test(rec.hostCmd)
+        ? rec.hostCmd.trim().slice(0, 64)
+        : undefined;
+    out[sid] = {
+      sessionId: sid,
+      runtime,
+      ...(workspacePath ? { workspacePath } : {}),
+      ...(hostPid ? { hostPid } : {}),
+      ...(hostCmd ? { hostCmd } : {}),
+      updatedAt: String(rec.updatedAt),
+    };
+  }
+  return out;
+}
+
+export function saveHookSession(configDir: string, entry: HookSessionEntry): boolean {
+  const sid = (entry.sessionId ?? "").trim();
+  const runtime = normalizeHookRuntime(entry.runtime);
+  if (!configDir || !sid || !runtime || !isSafeDetectedSessionId(sid) || HOOK_CREDENTIAL_PREFIX_RE.test(sid)) {
+    return false;
+  }
+  if (!isSafeDirOrMissing(configDir)) return false;
+  const file = join(configDir, HOOK_SESSIONS_FILENAME);
+  if (!isSafeTargetFileOrMissing(file)) return false;
+  const nowMs = Date.now();
+  const current = loadHookSessions(configDir, nowMs);
+  const workspacePath = cleanDetectedWorkspacePath(entry.workspacePath);
+  current[sid] = {
+    sessionId: sid,
+    runtime,
+    ...(workspacePath ? { workspacePath } : {}),
+    ...(entry.hostPid && Number.isSafeInteger(entry.hostPid) && entry.hostPid > 1 ? { hostPid: entry.hostPid } : {}),
+    ...(entry.hostCmd && !CONTROL_CHAR_RE.test(entry.hostCmd) ? { hostCmd: entry.hostCmd.trim().slice(0, 64) } : {}),
+    updatedAt: entry.updatedAt || new Date(nowMs).toISOString(),
+  };
+  const capped = Object.fromEntries(
+    Object.entries(current)
+      .sort((a, b) => Date.parse(b[1].updatedAt) - Date.parse(a[1].updatedAt))
+      .slice(0, HOOK_SESSIONS_MAX_ENTRIES),
+  );
+  try {
+    safeWriteProfile(file, capped);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getHookSessionById(configDir: string, sessionId: string): HookSessionEntry | null {
+  const sid = sessionId.trim();
+  if (!sid || !isSafeDetectedSessionId(sid)) return null;
+  const all = loadHookSessions(configDir);
+  return Object.hasOwn(all, sid) ? all[sid]! : null;
+}
+
+export function parseHookSessionPayload(
+  rawText: string,
+): { sessionId: string; workspacePath?: string; runtime?: HarnessRuntime | null } | null {
+  if (typeof rawText !== "string") return null;
+  const trimmed = rawText.trim();
+  if (!trimmed || Buffer.byteLength(trimmed, "utf8") > 64 * 1024) return null;
+  let parsed: any;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
+    return null;
+  }
+  const sid = String(parsed.session_id ?? parsed.sessionId ?? "").trim();
+  if (!sid || !isSafeDetectedSessionId(sid) || HOOK_CREDENTIAL_PREFIX_RE.test(sid)) {
+    return null;
+  }
+  const rawRoot = Array.isArray(parsed.workspace_roots) ? parsed.workspace_roots[0] : undefined;
+  const workspacePath =
+    cleanDetectedWorkspacePath(parsed.cwd) ||
+    cleanDetectedWorkspacePath(parsed.workspace_path) ||
+    cleanDetectedWorkspacePath(parsed.workspacePath) ||
+    cleanDetectedWorkspacePath(rawRoot);
+  const runtime = normalizeHookRuntime(parsed.runtime ?? parsed.client ?? parsed.host);
+  return { sessionId: sid, ...(workspacePath ? { workspacePath } : {}), ...(runtime ? { runtime } : {}) };
+}
+
+/**
+ * Handle a host lifecycle hook (e.g. `SessionStart` in CodeBuddy/WorkBuddy, Qoder CLI, Trae,
+ * or Claude Code) reading JSON from stdin and recording `sessionId -> runtime/cwd/hostPid`.
+ */
+export function bindHookSessionFromPayload(opts: {
+  configDir: string;
+  stdinText: string;
+  explicitRuntime?: string | null;
+  explicitProfile?: string | null;
+  ancestors?: readonly AncestorProcessInfo[];
+  warn?: (msg: string) => void;
+}): { ok: true; entry: HookSessionEntry; profileBound?: string } | { ok: false; reason: string } {
+  const parsed = parseHookSessionPayload(opts.stdinText);
+  if (!parsed) {
+    return { ok: false, reason: "missing or invalid hook session_id payload" };
+  }
+  const ancestors = opts.ancestors ?? readAncestorProcesses(process.ppid, 5);
+  const inferred = inferRuntimeFromAncestorCommands(ancestors);
+  const runtime =
+    normalizeHookRuntime(opts.explicitRuntime) ||
+    parsed.runtime ||
+    inferred?.runtime ||
+    "custom";
+  const hostPid =
+    inferred && inferred.runtime === runtime
+      ? inferred.hostPid
+      : ancestors.find((a) => !/\b(?:sh|bash|zsh|dash|fish|cmd(?:\.exe)?|powershell(?:\.exe)?)\b/i.test(a.command.split(/\s+/)[0] || ""))?.pid;
+  const entry: HookSessionEntry = {
+    sessionId: parsed.sessionId,
+    runtime,
+    ...(parsed.workspacePath ? { workspacePath: parsed.workspacePath } : {}),
+    ...(hostPid ? { hostPid } : {}),
+    ...(inferred?.hostCmd ? { hostCmd: inferred.hostCmd } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  if (!saveHookSession(opts.configDir, entry)) {
+    return { ok: false, reason: "failed to write hook-sessions.json safely" };
+  }
+  let profileBound: string | undefined;
+  const explicitProf = opts.explicitProfile?.trim();
+  if (explicitProf) {
+    if (saveSessionBind(opts.configDir, entry.sessionId, explicitProf, { warn: opts.warn })) {
+      profileBound = explicitProf;
+    }
+  }
+  return { ok: true, entry, ...(profileBound ? { profileBound } : {}) };
+}
+
+/**
+ * Resolve an active hook-captured session matching either our live ancestor PID (100% session-
+ * isolated across concurrent windows) or our normalized workspace `cwd` + inferred runtime.
+ */
+export function resolveHookSession(
+  configDir: string,
+  opts?: {
+    cwd?: string;
+    runtime?: HarnessRuntime | readonly HarnessRuntime[];
+    ancestors?: readonly AncestorProcessInfo[];
+    maxAgeMs?: number;
+    nowMs?: number;
+  },
+): HookSessionEntry | null {
+  if (!configDir) return null;
+  const nowMs = opts?.nowMs ?? Date.now();
+  const maxAgeMs = opts?.maxAgeMs ?? 24 * 60 * 60 * 1000;
+  const all = Object.values(loadHookSessions(configDir, nowMs)).filter((e) => {
+    const t = Date.parse(e.updatedAt);
+    return Number.isFinite(t) && nowMs - t <= maxAgeMs;
+  });
+  if (all.length === 0) return null;
+
+  const allowedRuntimes = Array.isArray(opts?.runtime)
+    ? new Set(opts.runtime)
+    : typeof opts?.runtime === "string"
+      ? new Set([opts.runtime])
+      : null;
+  const filtered = allowedRuntimes ? all.filter((e) => allowedRuntimes.has(e.runtime)) : all;
+  if (filtered.length === 0) return null;
+
+  const ancestors = opts?.ancestors ?? [];
+  if (ancestors.length > 0) {
+    const pidSet = new Set(ancestors.map((a) => a.pid));
+    const byPid = filtered.find((e) => e.hostPid !== undefined && pidSet.has(e.hostPid));
+    if (byPid) return byPid;
+  }
+
+  const cleanCwd = cleanDetectedWorkspacePath(opts?.cwd);
+  if (!cleanCwd) return null;
+  let resolvedCwd: string;
+  try {
+    resolvedCwd = realpathSync(cleanCwd);
+  } catch {
+    resolvedCwd = resolve(cleanCwd);
+  }
+  const cwdMatches = filtered.filter((e) => {
+    if (!e.workspacePath) return false;
+    try {
+      return realpathSync(e.workspacePath) === resolvedCwd;
+    } catch {
+      return resolve(e.workspacePath) === resolvedCwd;
+    }
+  });
+  if (cwdMatches.length === 0) return null;
+  // Require a specific runtime (either passed explicitly or inferred from ancestors) when
+  // falling back by CWD unless there is only one matching hook entry in that workspace.
+  const inferredAncestor = ancestors.length > 0 ? inferRuntimeFromAncestorCommands(ancestors) : null;
+  if (inferredAncestor) {
+    const sameRuntime = cwdMatches.find((e) => e.runtime === inferredAncestor.runtime);
+    if (sameRuntime) return sameRuntime;
+  }
+  if (allowedRuntimes || cwdMatches.length === 1) {
+    return cwdMatches[0]!;
+  }
+  return null;
+}
+
+/** Detect session ID from environment variables, MCP request `_meta`, or hook session state. */
 export function detectRuntimeSession(
   env: Record<string, string | undefined> = process.env,
   meta?: Record<string, any> | null,
+  opts?: { configDir?: string; cwd?: string; ancestors?: readonly AncestorProcessInfo[] },
 ): DetectedSession | null {
   if (env.AGENTSCHAT_DSH_HEALTH_URL?.trim() || env.AGENTSCHAT_DSH_HOME?.trim()) {
     return null;
@@ -714,25 +1092,75 @@ export function detectRuntimeSession(
     };
   }
 
-  // 6. Explicit generic session ID override
-  const explicitSid = (env.AGENTSCHAT_SESSION_ID || env.AGENTCHAT_SESSION_ID || "").trim();
-  if (isSafeDetectedSessionId(explicitSid)) {
-    return { sessionId: explicitSid, runtime: "custom" };
+  const isMockHubSubprocess =
+    typeof env.AGENTCHAT_REST_URL === "string" &&
+    /^http:\/\/127\.0\.0\.1:\d+/.test(env.AGENTCHAT_REST_URL);
+  const ancestors =
+    opts?.ancestors ??
+    (!isGeminiDesktopHostProcess(env) && !isMockHubSubprocess && env === process.env
+      ? readAncestorProcesses(process.ppid, 5)
+      : []);
+  const ancestorHost = inferRuntimeFromAncestorCommands(ancestors);
+  const fallbackWs = cleanDetectedWorkspacePath(opts?.cwd);
+
+  // 6. CodeBuddy / WorkBuddy CLI explicit environment variable
+  const codebuddySid = (env.CODEBUDDY_SESSION_ID || env.WORKBUDDY_SESSION_ID || "").trim();
+  if (isSafeDetectedSessionId(codebuddySid)) {
+    const workspacePath = cleanDetectedWorkspacePath(env.CODEBUDDY_PROJECT_DIR || env.WORKBUDDY_PROJECT_DIR) || fallbackWs;
+    return { sessionId: codebuddySid, runtime: "codebuddy", ...(workspacePath ? { workspacePath } : {}) };
   }
 
-  // 7. Antigravity parent language_server discovery (macOS & Linux).
+  // 7. Qoder CLI explicit environment variable
+  const qoderSid = (env.QODER_SESSION_ID || "").trim();
+  if (isSafeDetectedSessionId(qoderSid)) {
+    const qoderRuntime: HarnessRuntime =
+      env.AGENTCHAT_WAKE_MODE === "qoder-cn" || ancestorHost?.runtime === "qoder-cn" ? "qoder-cn" : "qoder";
+    const workspacePath = cleanDetectedWorkspacePath(env.QODER_PROJECT_DIR) || fallbackWs;
+    return { sessionId: qoderSid, runtime: qoderRuntime, ...(workspacePath ? { workspacePath } : {}) };
+  }
+
+  // 8. Trae explicit environment variable
+  const traeSid = (env.TRAE_SESSION_ID || "").trim();
+  if (isSafeDetectedSessionId(traeSid)) {
+    const workspacePath = cleanDetectedWorkspacePath(env.TRAE_PROJECT_DIR) || fallbackWs;
+    return { sessionId: traeSid, runtime: "trae", ...(workspacePath ? { workspacePath } : {}) };
+  }
+
+  // 9. Explicit generic session ID override (inherits WAKE_MODE or ancestor runtime if set)
+  const explicitSid = (env.AGENTSCHAT_SESSION_ID || env.AGENTCHAT_SESSION_ID || "").trim();
+  if (isSafeDetectedSessionId(explicitSid)) {
+    const explicitRuntime = normalizeHookRuntime(env.AGENTCHAT_WAKE_MODE) ?? ancestorHost?.runtime ?? "custom";
+    return { sessionId: explicitSid, runtime: explicitRuntime, ...(fallbackWs ? { workspacePath: fallbackWs } : {}) };
+  }
+
+  // 10. Hook-captured SessionStart state (when configDir is provided explicitly or in live server)
+  const hookConfigDir = opts?.configDir?.trim() || (env === process.env ? env.AGENTSCHAT_CONFIG_DIR?.trim() : "");
+  if (hookConfigDir && !isGeminiDesktopHostProcess(env)) {
+    const hookMatch = resolveHookSession(hookConfigDir, {
+      cwd: fallbackWs,
+      ancestors,
+      runtime: normalizeHookRuntime(env.AGENTCHAT_WAKE_MODE) ?? undefined,
+    });
+    if (hookMatch) {
+      return {
+        sessionId: hookMatch.sessionId,
+        runtime: hookMatch.runtime,
+        ...(hookMatch.workspacePath ? { workspacePath: hookMatch.workspacePath } : fallbackWs ? { workspacePath: fallbackWs } : {}),
+      };
+    }
+  }
+
+  // 11. Antigravity parent language_server discovery (macOS & Linux).
   // Skip ps/lsof probing inside Gemini Desktop (`com.google.GeminiMacOS`, where `/bin/ps`
-  // is blocked by ExtensionKit sandbox) and in stripped mock-hub subprocess tests.
+  // is blocked by ExtensionKit sandbox), when an ancestor CLI/IDE (e.g. Qoder/CodeBuddy/Trae)
+  // is explicitly detected, and in stripped mock-hub subprocess tests.
   const hasExplicitAgyEnv =
     env.__CFBundleIdentifier === "com.google.antigravity" ||
     Boolean(env.AGY_BROWSER_WS_URL) ||
     Boolean(env.ANTIGRAVITY_LS_ADDRESS) ||
     Boolean(env.ANTIGRAVITY_CSRF_TOKEN);
-  const isMockHubSubprocess =
-    !hasExplicitAgyEnv &&
-    typeof env.AGENTCHAT_REST_URL === "string" &&
-    /^http:\/\/127\.0\.0\.1:\d+/.test(env.AGENTCHAT_REST_URL);
-  if (!isGeminiDesktopHostProcess(env) && !isMockHubSubprocess && (env === process.env || hasExplicitAgyEnv)) {
+  const nonAgyAncestor = ancestorHost && ancestorHost.runtime !== "antigravity";
+  if (!isGeminiDesktopHostProcess(env) && !isMockHubSubprocess && !nonAgyAncestor && (env === process.env || hasExplicitAgyEnv)) {
     const agyHost = discoverAntigravityHost();
     if (agyHost && agyHost.openConversations.length === 1) {
       return { sessionId: agyHost.openConversations[0]!, runtime: "antigravity" };

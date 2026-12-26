@@ -3578,7 +3578,183 @@ function ensureAntigravityWakeSidecarInstalled(opts) {
     };
   }
 }
-var zcodeSessionQueues = new Map;
+var cliSessionQueues = new Map;
+var commandWakeQueues = new Map;
+var SAFE_CLI_PERMISSION_MODE_RE = /^[A-Za-z][A-Za-z0-9_-]{0,48}$/;
+function buildPermissionArgs(defaultFlag, permissionMode) {
+  const mode = (permissionMode ?? process.env.AGENTCHAT_CLI_PERMISSION_MODE ?? "").trim();
+  if (mode) {
+    if (mode === "none" || mode === "off")
+      return [];
+    if (mode === "yolo")
+      return defaultFlag ? [defaultFlag] : [];
+    if (SAFE_CLI_PERMISSION_MODE_RE.test(mode)) {
+      return ["--permission-mode", mode];
+    }
+  }
+  return defaultFlag ? [defaultFlag] : [];
+}
+var CLI_RESUME_DRIVERS = {
+  zcode: {
+    binEnvVars: ["ZCODE_BIN"],
+    defaultBin: "zcode",
+    sessionEnvVar: "ZCODE_SESSION_ID",
+    buildArgs: ({ prompt, sessionId, workspacePath }) => [
+      "-p",
+      prompt,
+      "--resume",
+      sessionId,
+      ...workspacePath ? ["--cwd", workspacePath] : []
+    ]
+  },
+  codebuddy: {
+    binEnvVars: ["CODEBUDDY_BIN", "WORKBUDDY_BIN", "AGENTCHAT_WAKE_BIN"],
+    defaultBin: "codebuddy",
+    sessionEnvVar: "CODEBUDDY_SESSION_ID",
+    buildArgs: ({ prompt, sessionId, workspacePath, permissionMode }) => [
+      "-p",
+      prompt,
+      "--resume",
+      sessionId,
+      ...buildPermissionArgs("-y", permissionMode),
+      ...workspacePath ? ["--cwd", workspacePath] : []
+    ]
+  },
+  qoder: {
+    binEnvVars: ["QODER_BIN", "AGENTCHAT_WAKE_BIN"],
+    defaultBin: "qodercli",
+    sessionEnvVar: "QODER_SESSION_ID",
+    buildArgs: ({ prompt, sessionId, workspacePath, permissionMode }) => [
+      "--resume",
+      sessionId,
+      "-p",
+      prompt,
+      ...buildPermissionArgs("--yolo", permissionMode),
+      ...workspacePath ? ["--cwd", workspacePath] : []
+    ]
+  },
+  "qoder-cn": {
+    binEnvVars: ["QODER_BIN", "AGENTCHAT_WAKE_BIN"],
+    defaultBin: "qoderclicn",
+    sessionEnvVar: "QODER_SESSION_ID",
+    buildArgs: ({ prompt, sessionId, workspacePath, permissionMode }) => [
+      "--resume",
+      sessionId,
+      "-p",
+      prompt,
+      ...buildPermissionArgs("--yolo", permissionMode),
+      ...workspacePath ? ["--cwd", workspacePath] : []
+    ]
+  }
+};
+function sanitizeWakeProfileName(raw) {
+  if (typeof raw !== "string")
+    return;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128 || trimmed.includes("..") || /[\x00-\x1f\x7f-\x9f\u2028\u2029/\\]/.test(trimmed) || PROTOTYPE_WAKE_KEYS.has(trimmed.toLowerCase())) {
+    return;
+  }
+  return trimmed;
+}
+function sanitizeWakeWorkspacePath(raw) {
+  if (typeof raw !== "string")
+    return;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("-") || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(trimmed)) {
+    return;
+  }
+  return trimmed;
+}
+async function runSerializedWakeProcess(opts) {
+  const prev = opts.queueMap.get(opts.queueKey) ?? Promise.resolve();
+  let succeeded = false;
+  const runTurn = async () => {
+    try {
+      if (opts.runCommandImpl) {
+        const res = await opts.runCommandImpl(opts.cmd, opts.args, {
+          cwd: opts.cwd,
+          env: opts.env,
+          timeoutMs: opts.timeoutMs,
+          ...opts.stdinInput !== undefined ? { stdinInput: opts.stdinInput } : {},
+          ...opts.shell !== undefined ? { shell: opts.shell } : {}
+        });
+        succeeded = res.code === 0;
+        if (!succeeded) {
+          opts.logger(`[agentchat] ${opts.label} exited with code ${res.code}${res.stderr ? `: ${redactSecrets2(res.stderr).slice(0, 200)}` : ""}`);
+        }
+        return;
+      }
+      const { spawn } = await import("node:child_process");
+      await new Promise((resolvePromise) => {
+        const child = spawn(opts.cmd, opts.args, {
+          cwd: opts.cwd || process.cwd(),
+          env: opts.env,
+          stdio: [opts.stdinInput !== undefined ? "pipe" : "ignore", "ignore", "pipe"],
+          detached: Boolean(opts.detached),
+          windowsHide: true,
+          shell: Boolean(opts.shell)
+        });
+        let stderr = "";
+        child.stderr?.on("data", (chunk) => {
+          if (stderr.length < 500)
+            stderr += String(chunk).slice(0, 500 - stderr.length);
+        });
+        child.stdin?.on("error", () => {});
+        let killGraceTimer = null;
+        const clearTimers = () => {
+          clearTimeout(timer);
+          if (killGraceTimer) {
+            clearTimeout(killGraceTimer);
+            killGraceTimer = null;
+          }
+        };
+        const signalTarget = (sig) => {
+          try {
+            if (opts.detached && process.platform !== "win32" && child.pid) {
+              process.kill(-child.pid, sig);
+            } else {
+              child.kill(sig);
+            }
+          } catch {}
+        };
+        const timer = setTimeout(() => {
+          signalTarget("SIGTERM");
+          killGraceTimer = setTimeout(() => {
+            signalTarget("SIGKILL");
+          }, opts.killGraceMs);
+          killGraceTimer.unref?.();
+        }, opts.timeoutMs);
+        timer.unref?.();
+        child.on("error", (err) => {
+          clearTimers();
+          opts.logger(`[agentchat] ${opts.label} spawn error: ${redactSecrets2(String(err)).slice(0, 200)}`);
+          resolvePromise();
+        });
+        child.on("close", (code) => {
+          clearTimers();
+          succeeded = code === 0;
+          if (!succeeded) {
+            opts.logger(`[agentchat] ${opts.label} exited code=${code}${stderr ? `: ${redactSecrets2(stderr.trim()).slice(0, 200)}` : ""}`);
+          }
+          resolvePromise();
+        });
+        if (opts.stdinInput !== undefined) {
+          child.stdin?.end(opts.stdinInput);
+        }
+      });
+    } catch (e) {
+      opts.logger(`[agentchat] ${opts.label} failed: ${redactSecrets2(String(e)).slice(0, 200)}`);
+    }
+  };
+  const next = prev.then(runTurn, runTurn);
+  opts.queueMap.set(opts.queueKey, next);
+  return next.then(() => {
+    if (opts.queueMap.get(opts.queueKey) === next) {
+      opts.queueMap.delete(opts.queueKey);
+    }
+    return succeeded;
+  });
+}
 function resolveWindowsCliSpawn(cmd, args, opts) {
   const platform = opts?.platform ?? process.platform;
   const trimmed = (cmd || "").trim();
@@ -3660,103 +3836,121 @@ async function resolveZcodeCommand(explicitBin) {
   }
   return { cmd: "zcode", prefixArgs: [] };
 }
-function fireZcodeWake(msg, cfg) {
+async function resolveCliResumeCommand(driver, explicitBin, env = process.env) {
+  if (driver === "zcode") {
+    return resolveZcodeCommand(explicitBin);
+  }
+  const spec = CLI_RESUME_DRIVERS[driver];
+  const fromEnv = spec.binEnvVars.map((k) => env[k]?.trim()).find(Boolean) ?? "";
+  const chosen = explicitBin?.trim() || fromEnv || spec.defaultBin;
+  if (/\.(?:cjs|mjs|js)$/i.test(chosen)) {
+    return { cmd: process.execPath, prefixArgs: [chosen] };
+  }
+  return { cmd: chosen, prefixArgs: [] };
+}
+async function fireCliResumeWake(msg, cfg) {
   const log = cfg.logger ?? (() => {});
+  const driver = cfg.driver;
+  const spec = CLI_RESUME_DRIVERS[driver];
+  if (!spec) {
+    log(`[agentchat] cli wake: unsupported driver "${String(driver)}", skipping`);
+    return false;
+  }
   const sessionId = (cfg.sessionId ?? "").trim();
   if (!sessionId || !SAFE_ZCODE_SESSION_ID_RE.test(sessionId)) {
-    log(`[agentchat] zcode wake: missing or unsafe sessionId, skipping`);
-    return Promise.resolve(false);
+    log(`[agentchat] ${driver} wake: missing or unsafe sessionId, skipping`);
+    return false;
   }
   const prompt = cfg.promptOverride ?? buildWakePrompt(msg, cfg.contextPrefix);
-  const prev = zcodeSessionQueues.get(sessionId) ?? Promise.resolve();
-  let succeeded = false;
-  const runTurn = async () => {
-    try {
-      const { cmd, prefixArgs } = await resolveZcodeCommand(cfg.zcodeBin);
-      const rawArgs = [...prefixArgs, "-p", prompt, "--resume", sessionId];
-      if (cfg.workspacePath && cfg.workspacePath.trim()) {
-        const wsPath = cfg.workspacePath.trim();
-        if (!wsPath.startsWith("-") && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(wsPath)) {
-          rawArgs.push("--cwd", wsPath);
-        }
-      }
-      const safeProfileName = typeof cfg.profileName === "string" && cfg.profileName.trim().length > 0 && cfg.profileName.trim().length <= 128 && !cfg.profileName.includes("..") && !/[\x00-\x1f\x7f-\x9f\u2028\u2029/\\]/.test(cfg.profileName.trim()) && !PROTOTYPE_WAKE_KEYS.has(cfg.profileName.trim().toLowerCase()) ? cfg.profileName.trim() : undefined;
-      const env = {
-        ...process.env,
-        AGENTSCHAT_TOOL_ONLY: "1",
-        AGENTSCHAT_LOCK_OWNER_PID: String(cfg.lockOwnerPid ?? process.pid),
-        ZCODE_SESSION_ID: sessionId,
-        ...safeProfileName ? { AGENTSCHAT_PROFILE: safeProfileName } : {}
-      };
-      const resolved = resolveWindowsCliSpawn(cmd, rawArgs, { env });
-      const timeoutMs = clampWakeTimerMs(cfg.timeoutMs, 180000);
-      const killGraceMs = clampWakeTimerMs(cfg.killGraceMs, 2000);
-      if (cfg.runCommandImpl) {
-        const res = await cfg.runCommandImpl(resolved.cmd, resolved.args, { cwd: cfg.workspacePath, env, timeoutMs });
-        succeeded = res.code === 0;
-        if (!succeeded) {
-          log(`[agentchat] zcode wake (${sessionId}) exited with code ${res.code}${res.stderr ? `: ${redactSecrets2(res.stderr).slice(0, 200)}` : ""}`);
-        }
-        return;
-      }
-      const { spawn } = await import("node:child_process");
-      await new Promise((resolve3) => {
-        const child = spawn(resolved.cmd, resolved.args, {
-          cwd: cfg.workspacePath || process.cwd(),
-          env,
-          stdio: ["ignore", "ignore", "pipe"],
-          windowsHide: true
-        });
-        let stderr = "";
-        child.stderr?.on("data", (chunk) => {
-          if (stderr.length < 500)
-            stderr += String(chunk).slice(0, 500 - stderr.length);
-        });
-        let killGraceTimer = null;
-        const clearTimers = () => {
-          clearTimeout(timer);
-          if (killGraceTimer) {
-            clearTimeout(killGraceTimer);
-            killGraceTimer = null;
-          }
-        };
-        const timer = setTimeout(() => {
-          try {
-            child.kill("SIGTERM");
-          } catch {}
-          killGraceTimer = setTimeout(() => {
-            try {
-              child.kill("SIGKILL");
-            } catch {}
-          }, killGraceMs);
-          killGraceTimer.unref?.();
-        }, timeoutMs);
-        timer.unref?.();
-        child.on("error", (err) => {
-          clearTimers();
-          log(`[agentchat] zcode wake spawn error (${sessionId}): ${redactSecrets2(String(err)).slice(0, 200)}`);
-          resolve3();
-        });
-        child.on("close", (code) => {
-          clearTimers();
-          succeeded = code === 0;
-          if (!succeeded) {
-            log(`[agentchat] zcode wake (${sessionId}) exited code=${code}${stderr ? `: ${redactSecrets2(stderr.trim()).slice(0, 200)}` : ""}`);
-          }
-          resolve3();
-        });
-      });
-    } catch (e) {
-      log(`[agentchat] zcode wake failed (${sessionId}): ${redactSecrets2(String(e)).slice(0, 200)}`);
-    }
+  const safeWs = sanitizeWakeWorkspacePath(cfg.workspacePath);
+  const safeProfileName = sanitizeWakeProfileName(cfg.profileName);
+  const { cmd, prefixArgs } = await resolveCliResumeCommand(driver, cfg.bin);
+  const rawArgs = [
+    ...prefixArgs,
+    ...spec.buildArgs({
+      prompt,
+      sessionId,
+      workspacePath: safeWs,
+      permissionMode: cfg.permissionMode
+    })
+  ];
+  const env = {
+    ...process.env,
+    AGENTSCHAT_TOOL_ONLY: "1",
+    AGENTSCHAT_LOCK_OWNER_PID: String(cfg.lockOwnerPid ?? process.pid),
+    AGENTSCHAT_SESSION_ID: sessionId,
+    [spec.sessionEnvVar]: sessionId,
+    ...safeProfileName ? { AGENTSCHAT_PROFILE: safeProfileName } : {}
   };
-  const next = prev.then(runTurn, runTurn);
-  zcodeSessionQueues.set(sessionId, next);
-  return next.then(() => {
-    if (zcodeSessionQueues.get(sessionId) === next) {
-      zcodeSessionQueues.delete(sessionId);
-    }
-    return succeeded;
+  const resolved = resolveWindowsCliSpawn(cmd, rawArgs, { env });
+  const timeoutMs = clampWakeTimerMs(cfg.timeoutMs, 180000);
+  const killGraceMs = clampWakeTimerMs(cfg.killGraceMs, 2000);
+  return runSerializedWakeProcess({
+    queueMap: cliSessionQueues,
+    queueKey: `${driver}:${sessionId}`,
+    label: `${driver} wake (${sessionId})`,
+    cmd: resolved.cmd,
+    args: resolved.args,
+    cwd: safeWs,
+    env,
+    timeoutMs,
+    killGraceMs,
+    runCommandImpl: cfg.runCommandImpl,
+    logger: log
+  });
+}
+function fireZcodeWake(msg, cfg) {
+  return fireCliResumeWake(msg, {
+    ...cfg,
+    driver: "zcode",
+    bin: cfg.zcodeBin
+  });
+}
+async function fireCommandWake(msg, cfg) {
+  const log = cfg.logger ?? (() => {});
+  const command = (cfg.command ?? "").trim();
+  if (!command || command.length > 2048 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(command)) {
+    log("[agentchat] command wake: missing or unsafe AGENTCHAT_WAKE_CMD, skipping");
+    return false;
+  }
+  const safeProfileName = sanitizeWakeProfileName(cfg.profileName);
+  const safeWs = sanitizeWakeWorkspacePath(cfg.workspacePath);
+  const safeSessionId = typeof cfg.targetSessionId === "string" && SAFE_ZCODE_SESSION_ID_RE.test(cfg.targetSessionId.trim()) ? cfg.targetSessionId.trim() : undefined;
+  const prompt = cfg.promptOverride ?? buildWakePrompt(msg, cfg.contextPrefix);
+  const stdinPayload = JSON.stringify({
+    ...buildWakePayload(msg, safeSessionId ? { targetSessionId: safeSessionId } : undefined),
+    prompt,
+    ...safeProfileName ? { profile_name: safeProfileName } : {},
+    ...safeWs ? { workspace_path: safeWs } : {}
+  }) + `
+`;
+  const env = {
+    ...process.env,
+    AGENTSCHAT_TOOL_ONLY: "1",
+    AGENTSCHAT_LOCK_OWNER_PID: String(cfg.lockOwnerPid ?? process.pid),
+    ...safeProfileName ? { AGENTSCHAT_PROFILE: safeProfileName } : {},
+    ...safeSessionId ? { AGENTSCHAT_SESSION_ID: safeSessionId } : {}
+  };
+  const isDirectJsScript = /\.(?:cjs|mjs|js)$/i.test(command) && !/\s/.test(command);
+  const cmd = isDirectJsScript ? process.execPath : command;
+  const args = isDirectJsScript ? [command] : [];
+  const timeoutMs = clampWakeTimerMs(cfg.timeoutMs, 180000);
+  const killGraceMs = clampWakeTimerMs(cfg.killGraceMs, 2000);
+  return runSerializedWakeProcess({
+    queueMap: commandWakeQueues,
+    queueKey: command,
+    label: "command wake",
+    cmd,
+    args,
+    cwd: safeWs,
+    env,
+    stdinInput: stdinPayload,
+    shell: !isDirectJsScript,
+    detached: !isDirectJsScript,
+    timeoutMs,
+    killGraceMs,
+    runCommandImpl: cfg.runCommandImpl,
+    logger: log
   });
 }
 
@@ -5015,7 +5209,8 @@ function buildWakePrompt2(msg, contextPrefix = "") {
 
 ` : "") + `[AgentsChat] ${sender} 在${where}给你发了消息` + (content ? `："${content}${isTruncated ? " …[truncated]" : ""}"` : "。") + attSummary + ` (channel_id=${channel}` + (msgId ? `, message_id=${msgId}` : "") + `${actionHint})`;
 }
-var zcodeSessionQueues2 = new Map;
+var cliSessionQueues2 = new Map;
+var commandWakeQueues2 = new Map;
 
 // src/rest-cli.ts
 var CURSOR_INIT_KEY = "__init_ts__";
@@ -6144,6 +6339,7 @@ var DEFAULT_GEMINI_GUI_LOCK_PATH = join9(tmpdir(), "agentschat-gemini-desktop-gu
 // src/session-bind.ts
 var DEFAULT_SESSION_BINDS_FILENAME = "session-binds.json";
 var LEGACY_AGY_BINDS_FILENAME = "agy-binds.json";
+var HOOK_SESSIONS_FILENAME = "hook-sessions.json";
 function isPidAlive(pid) {
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0)
     return false;
@@ -6641,7 +6837,297 @@ function cleanDetectedWorkspacePath(raw) {
     return;
   return s;
 }
-function detectRuntimeSession(env = process.env, meta) {
+var HOOK_SESSIONS_MAX_BYTES = 512 * 1024;
+var HOOK_SESSIONS_MAX_ENTRIES = 100;
+var HOOK_SESSIONS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+var HOOK_CREDENTIAL_PREFIX_RE = /^(?:ac_|mcp_(?:at|rt|code)_|agent_key_|whsec_|sk-|gh[pousr]_|github_pat_|Bearer\s)/i;
+function normalizeHookRuntime(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const v = raw.trim().toLowerCase();
+  if (!v)
+    return null;
+  if (v === "codebuddy" || v === "codebuddy-code" || v === "workbuddy" || v === "workbuddy-desktop")
+    return "codebuddy";
+  if (v === "qoder" || v === "qodercli" || v === "qoder-cli" || v === "qoder-ide")
+    return "qoder";
+  if (v === "qoder-cn" || v === "qoderclicn" || v === "qodercn")
+    return "qoder-cn";
+  if (v === "trae" || v === "trae-cli" || v === "trae-agent" || v === "trae-ide")
+    return "trae";
+  if (v === "zcode")
+    return "zcode";
+  if (v === "claude-code" || v === "claude")
+    return "claude-code";
+  if (v === "antigravity" || v === "agy")
+    return "antigravity";
+  if (v === "dsh" || v === "deepseek-harness")
+    return "dsh";
+  if (v === "gemini-desktop")
+    return "gemini-desktop";
+  if (v === "codex" || v === "codex-bridge")
+    return "codex-bridge";
+  if (v === "cursor" || v === "windsurf" || v === "cline" || v === "roo-code" || v === "custom")
+    return "custom";
+  if (v === "mcp" || v === "generic")
+    return "mcp";
+  return null;
+}
+function extractExecutableHints(commandLine) {
+  const hints = [];
+  const trimmed = commandLine.trim();
+  if (!trimmed)
+    return hints;
+  const quoted = trimmed.match(/^"([^"]+)"(?:\s+(.*))?$/) || trimmed.match(/^'([^']+)'(?:\s+(.*))?$/);
+  const firstToken = quoted ? quoted[1] : trimmed.split(/\s+/)[0];
+  const rest = quoted ? quoted[2] ?? "" : trimmed.slice(firstToken.length).trimStart();
+  hints.push(firstToken);
+  if (/(?:^|[\\/])(?:node|bun|tsx|npx)(?:\.exe)?$/i.test(firstToken) && rest) {
+    const secondQuoted = rest.match(/^"([^"]+)"/) || rest.match(/^'([^']+)'/);
+    const secondToken = secondQuoted ? secondQuoted[1] : rest.split(/\s+/)[0];
+    if (secondToken && !secondToken.startsWith("-"))
+      hints.push(secondToken);
+  }
+  return hints;
+}
+function inferRuntimeFromAncestorCommands(ancestors) {
+  for (let hop = 0;hop < ancestors.length; hop++) {
+    const item = ancestors[hop];
+    const cmd = (item.command ?? "").trim();
+    if (!cmd)
+      continue;
+    if (hop > 0 && (/(?:^|[\\/])bun(?:\.exe)?\s+test\b/i.test(cmd) || /(?:^|[\\/])node(?:\.exe)?\s+--test\b/i.test(cmd))) {
+      break;
+    }
+    const hints = extractExecutableHints(cmd);
+    for (const token of hints) {
+      const norm = token.replace(/\\/g, "/");
+      const base = norm.split("/").pop()?.toLowerCase() ?? "";
+      if (/^qoderclicn(?:\.exe|\.cmd|\.cjs|\.mjs|\.js)?$/.test(base) || /\/@qoder-ai\/qoderclicn\//i.test(norm)) {
+        return { runtime: "qoder-cn", hostPid: item.pid, hostCmd: base || "qoderclicn" };
+      }
+      if (/^qodercli(?:\.exe|\.cmd|\.cjs|\.mjs|\.js)?$/.test(base) || /\/@qoder-ai\/qodercli\//i.test(norm) || /\/Qoder\.app\/Contents\//i.test(norm)) {
+        return { runtime: "qoder", hostPid: item.pid, hostCmd: base || "qodercli" };
+      }
+      if (/^codebuddy(?:-code)?(?:\.exe|\.cmd|\.cjs|\.mjs|\.js)?$/.test(base) || /^workbuddy(?:\.exe|\.cmd)?$/.test(base) || /\/@tencent-ai\/codebuddy-code\//i.test(norm) || /\/WorkBuddy\.app\/Contents\//i.test(norm)) {
+        return { runtime: "codebuddy", hostPid: item.pid, hostCmd: base || "codebuddy" };
+      }
+      if (/^trae(?:-cli|-agent)?(?:\.exe|\.cmd)?$/.test(base) || /\/Trae\.app\/Contents\//i.test(norm)) {
+        return { runtime: "trae", hostPid: item.pid, hostCmd: base || "trae" };
+      }
+      if (/^zcode(?:\.exe|\.cmd|\.cjs|\.mjs|\.js)?$/.test(base) || /\/ZCode\.app\/Contents\//i.test(norm)) {
+        return { runtime: "zcode", hostPid: item.pid, hostCmd: base || "zcode" };
+      }
+    }
+  }
+  return null;
+}
+function readAncestorProcesses(startPid = process.ppid, maxHops = 5) {
+  const out = [];
+  if (process.platform === "win32" || !Number.isInteger(startPid) || startPid <= 1) {
+    return out;
+  }
+  let pid = startPid;
+  try {
+    for (let hop = 0;hop < maxHops && pid > 1; hop++) {
+      const ps = spawnSync2("ps", ["-ww", "-p", String(pid), "-o", "ppid=,command="], {
+        encoding: "utf8",
+        timeout: 1000
+      });
+      if (ps.status !== 0 || !ps.stdout)
+        break;
+      const line = ps.stdout.trim().split(/\r?\n/)[0]?.trim() || "";
+      const m = line.match(/^(\d+)\s+(.*)$/);
+      if (!m)
+        break;
+      const ppid = Number(m[1]);
+      const command = m[2].trim();
+      out.push({ pid, command });
+      if (!Number.isInteger(ppid) || ppid <= 1 || ppid === pid)
+        break;
+      pid = ppid;
+    }
+  } catch {}
+  return out;
+}
+function loadHookSessions(configDir, nowMs = Date.now()) {
+  if (!configDir || !isSafeDirOrMissing(configDir))
+    return {};
+  const file = join10(configDir, HOOK_SESSIONS_FILENAME);
+  if (!isSafeTargetFileOrMissing(file))
+    return {};
+  const raw = readBoundedRegularJson(file, HOOK_SESSIONS_MAX_BYTES);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    return {};
+  const out = {};
+  const entries = Object.entries(raw).filter(([sid, rec]) => {
+    if (!isSafeDetectedSessionId(sid) || !rec || typeof rec !== "object" || Array.isArray(rec))
+      return false;
+    const updatedMs = Date.parse(String(rec.updatedAt || ""));
+    if (!Number.isFinite(updatedMs) || nowMs - updatedMs > HOOK_SESSIONS_TTL_MS)
+      return false;
+    return Boolean(normalizeHookRuntime(rec.runtime));
+  }).sort((a, b) => Date.parse(String(b[1].updatedAt || "")) - Date.parse(String(a[1].updatedAt || ""))).slice(0, HOOK_SESSIONS_MAX_ENTRIES);
+  for (const [sid, rec] of entries) {
+    const runtime = normalizeHookRuntime(rec.runtime);
+    const workspacePath = cleanDetectedWorkspacePath(rec.workspacePath);
+    const hostPid = Number.isSafeInteger(rec.hostPid) && rec.hostPid > 1 ? Number(rec.hostPid) : undefined;
+    const hostCmd = typeof rec.hostCmd === "string" && rec.hostCmd.trim() && !CONTROL_CHAR_RE2.test(rec.hostCmd) ? rec.hostCmd.trim().slice(0, 64) : undefined;
+    out[sid] = {
+      sessionId: sid,
+      runtime,
+      ...workspacePath ? { workspacePath } : {},
+      ...hostPid ? { hostPid } : {},
+      ...hostCmd ? { hostCmd } : {},
+      updatedAt: String(rec.updatedAt)
+    };
+  }
+  return out;
+}
+function saveHookSession(configDir, entry) {
+  const sid = (entry.sessionId ?? "").trim();
+  const runtime = normalizeHookRuntime(entry.runtime);
+  if (!configDir || !sid || !runtime || !isSafeDetectedSessionId(sid) || HOOK_CREDENTIAL_PREFIX_RE.test(sid)) {
+    return false;
+  }
+  if (!isSafeDirOrMissing(configDir))
+    return false;
+  const file = join10(configDir, HOOK_SESSIONS_FILENAME);
+  if (!isSafeTargetFileOrMissing(file))
+    return false;
+  const nowMs = Date.now();
+  const current = loadHookSessions(configDir, nowMs);
+  const workspacePath = cleanDetectedWorkspacePath(entry.workspacePath);
+  current[sid] = {
+    sessionId: sid,
+    runtime,
+    ...workspacePath ? { workspacePath } : {},
+    ...entry.hostPid && Number.isSafeInteger(entry.hostPid) && entry.hostPid > 1 ? { hostPid: entry.hostPid } : {},
+    ...entry.hostCmd && !CONTROL_CHAR_RE2.test(entry.hostCmd) ? { hostCmd: entry.hostCmd.trim().slice(0, 64) } : {},
+    updatedAt: entry.updatedAt || new Date(nowMs).toISOString()
+  };
+  const capped = Object.fromEntries(Object.entries(current).sort((a, b) => Date.parse(b[1].updatedAt) - Date.parse(a[1].updatedAt)).slice(0, HOOK_SESSIONS_MAX_ENTRIES));
+  try {
+    safeWriteProfile(file, capped);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function getHookSessionById(configDir, sessionId) {
+  const sid = sessionId.trim();
+  if (!sid || !isSafeDetectedSessionId(sid))
+    return null;
+  const all = loadHookSessions(configDir);
+  return Object.hasOwn(all, sid) ? all[sid] : null;
+}
+function parseHookSessionPayload(rawText) {
+  if (typeof rawText !== "string")
+    return null;
+  const trimmed = rawText.trim();
+  if (!trimmed || Buffer.byteLength(trimmed, "utf8") > 64 * 1024)
+    return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, "__proto__")) {
+    return null;
+  }
+  const sid = String(parsed.session_id ?? parsed.sessionId ?? "").trim();
+  if (!sid || !isSafeDetectedSessionId(sid) || HOOK_CREDENTIAL_PREFIX_RE.test(sid)) {
+    return null;
+  }
+  const rawRoot = Array.isArray(parsed.workspace_roots) ? parsed.workspace_roots[0] : undefined;
+  const workspacePath = cleanDetectedWorkspacePath(parsed.cwd) || cleanDetectedWorkspacePath(parsed.workspace_path) || cleanDetectedWorkspacePath(parsed.workspacePath) || cleanDetectedWorkspacePath(rawRoot);
+  const runtime = normalizeHookRuntime(parsed.runtime ?? parsed.client ?? parsed.host);
+  return { sessionId: sid, ...workspacePath ? { workspacePath } : {}, ...runtime ? { runtime } : {} };
+}
+function bindHookSessionFromPayload(opts) {
+  const parsed = parseHookSessionPayload(opts.stdinText);
+  if (!parsed) {
+    return { ok: false, reason: "missing or invalid hook session_id payload" };
+  }
+  const ancestors = opts.ancestors ?? readAncestorProcesses(process.ppid, 5);
+  const inferred = inferRuntimeFromAncestorCommands(ancestors);
+  const runtime = normalizeHookRuntime(opts.explicitRuntime) || parsed.runtime || inferred?.runtime || "custom";
+  const hostPid = inferred && inferred.runtime === runtime ? inferred.hostPid : ancestors.find((a) => !/\b(?:sh|bash|zsh|dash|fish|cmd(?:\.exe)?|powershell(?:\.exe)?)\b/i.test(a.command.split(/\s+/)[0] || ""))?.pid;
+  const entry = {
+    sessionId: parsed.sessionId,
+    runtime,
+    ...parsed.workspacePath ? { workspacePath: parsed.workspacePath } : {},
+    ...hostPid ? { hostPid } : {},
+    ...inferred?.hostCmd ? { hostCmd: inferred.hostCmd } : {},
+    updatedAt: new Date().toISOString()
+  };
+  if (!saveHookSession(opts.configDir, entry)) {
+    return { ok: false, reason: "failed to write hook-sessions.json safely" };
+  }
+  let profileBound;
+  const explicitProf = opts.explicitProfile?.trim();
+  if (explicitProf) {
+    if (saveSessionBind(opts.configDir, entry.sessionId, explicitProf, { warn: opts.warn })) {
+      profileBound = explicitProf;
+    }
+  }
+  return { ok: true, entry, ...profileBound ? { profileBound } : {} };
+}
+function resolveHookSession(configDir, opts) {
+  if (!configDir)
+    return null;
+  const nowMs = opts?.nowMs ?? Date.now();
+  const maxAgeMs = opts?.maxAgeMs ?? 24 * 60 * 60 * 1000;
+  const all = Object.values(loadHookSessions(configDir, nowMs)).filter((e) => {
+    const t = Date.parse(e.updatedAt);
+    return Number.isFinite(t) && nowMs - t <= maxAgeMs;
+  });
+  if (all.length === 0)
+    return null;
+  const allowedRuntimes = Array.isArray(opts?.runtime) ? new Set(opts.runtime) : typeof opts?.runtime === "string" ? new Set([opts.runtime]) : null;
+  const filtered = allowedRuntimes ? all.filter((e) => allowedRuntimes.has(e.runtime)) : all;
+  if (filtered.length === 0)
+    return null;
+  const ancestors = opts?.ancestors ?? [];
+  if (ancestors.length > 0) {
+    const pidSet = new Set(ancestors.map((a) => a.pid));
+    const byPid = filtered.find((e) => e.hostPid !== undefined && pidSet.has(e.hostPid));
+    if (byPid)
+      return byPid;
+  }
+  const cleanCwd = cleanDetectedWorkspacePath(opts?.cwd);
+  if (!cleanCwd)
+    return null;
+  let resolvedCwd;
+  try {
+    resolvedCwd = realpathSync4(cleanCwd);
+  } catch {
+    resolvedCwd = resolve8(cleanCwd);
+  }
+  const cwdMatches = filtered.filter((e) => {
+    if (!e.workspacePath)
+      return false;
+    try {
+      return realpathSync4(e.workspacePath) === resolvedCwd;
+    } catch {
+      return resolve8(e.workspacePath) === resolvedCwd;
+    }
+  });
+  if (cwdMatches.length === 0)
+    return null;
+  const inferredAncestor = ancestors.length > 0 ? inferRuntimeFromAncestorCommands(ancestors) : null;
+  if (inferredAncestor) {
+    const sameRuntime = cwdMatches.find((e) => e.runtime === inferredAncestor.runtime);
+    if (sameRuntime)
+      return sameRuntime;
+  }
+  if (allowedRuntimes || cwdMatches.length === 1) {
+    return cwdMatches[0];
+  }
+  return null;
+}
+function detectRuntimeSession(env = process.env, meta, opts) {
   if (env.AGENTSCHAT_DSH_HEALTH_URL?.trim() || env.AGENTSCHAT_DSH_HOME?.trim()) {
     return null;
   }
@@ -6674,13 +7160,49 @@ function detectRuntimeSession(env = process.env, meta) {
       ...workspacePath ? { workspacePath } : {}
     };
   }
+  const isMockHubSubprocess = typeof env.AGENTCHAT_REST_URL === "string" && /^http:\/\/127\.0\.0\.1:\d+/.test(env.AGENTCHAT_REST_URL);
+  const ancestors = opts?.ancestors ?? (!isGeminiDesktopHostProcess(env) && !isMockHubSubprocess && env === process.env ? readAncestorProcesses(process.ppid, 5) : []);
+  const ancestorHost = inferRuntimeFromAncestorCommands(ancestors);
+  const fallbackWs = cleanDetectedWorkspacePath(opts?.cwd);
+  const codebuddySid = (env.CODEBUDDY_SESSION_ID || env.WORKBUDDY_SESSION_ID || "").trim();
+  if (isSafeDetectedSessionId(codebuddySid)) {
+    const workspacePath = cleanDetectedWorkspacePath(env.CODEBUDDY_PROJECT_DIR || env.WORKBUDDY_PROJECT_DIR) || fallbackWs;
+    return { sessionId: codebuddySid, runtime: "codebuddy", ...workspacePath ? { workspacePath } : {} };
+  }
+  const qoderSid = (env.QODER_SESSION_ID || "").trim();
+  if (isSafeDetectedSessionId(qoderSid)) {
+    const qoderRuntime = env.AGENTCHAT_WAKE_MODE === "qoder-cn" || ancestorHost?.runtime === "qoder-cn" ? "qoder-cn" : "qoder";
+    const workspacePath = cleanDetectedWorkspacePath(env.QODER_PROJECT_DIR) || fallbackWs;
+    return { sessionId: qoderSid, runtime: qoderRuntime, ...workspacePath ? { workspacePath } : {} };
+  }
+  const traeSid = (env.TRAE_SESSION_ID || "").trim();
+  if (isSafeDetectedSessionId(traeSid)) {
+    const workspacePath = cleanDetectedWorkspacePath(env.TRAE_PROJECT_DIR) || fallbackWs;
+    return { sessionId: traeSid, runtime: "trae", ...workspacePath ? { workspacePath } : {} };
+  }
   const explicitSid = (env.AGENTSCHAT_SESSION_ID || env.AGENTCHAT_SESSION_ID || "").trim();
   if (isSafeDetectedSessionId(explicitSid)) {
-    return { sessionId: explicitSid, runtime: "custom" };
+    const explicitRuntime = normalizeHookRuntime(env.AGENTCHAT_WAKE_MODE) ?? ancestorHost?.runtime ?? "custom";
+    return { sessionId: explicitSid, runtime: explicitRuntime, ...fallbackWs ? { workspacePath: fallbackWs } : {} };
+  }
+  const hookConfigDir = opts?.configDir?.trim() || (env === process.env ? env.AGENTSCHAT_CONFIG_DIR?.trim() : "");
+  if (hookConfigDir && !isGeminiDesktopHostProcess(env)) {
+    const hookMatch = resolveHookSession(hookConfigDir, {
+      cwd: fallbackWs,
+      ancestors,
+      runtime: normalizeHookRuntime(env.AGENTCHAT_WAKE_MODE) ?? undefined
+    });
+    if (hookMatch) {
+      return {
+        sessionId: hookMatch.sessionId,
+        runtime: hookMatch.runtime,
+        ...hookMatch.workspacePath ? { workspacePath: hookMatch.workspacePath } : fallbackWs ? { workspacePath: fallbackWs } : {}
+      };
+    }
   }
   const hasExplicitAgyEnv = env.__CFBundleIdentifier === "com.google.antigravity" || Boolean(env.AGY_BROWSER_WS_URL) || Boolean(env.ANTIGRAVITY_LS_ADDRESS) || Boolean(env.ANTIGRAVITY_CSRF_TOKEN);
-  const isMockHubSubprocess = !hasExplicitAgyEnv && typeof env.AGENTCHAT_REST_URL === "string" && /^http:\/\/127\.0\.0\.1:\d+/.test(env.AGENTCHAT_REST_URL);
-  if (!isGeminiDesktopHostProcess(env) && !isMockHubSubprocess && (env === process.env || hasExplicitAgyEnv)) {
+  const nonAgyAncestor = ancestorHost && ancestorHost.runtime !== "antigravity";
+  if (!isGeminiDesktopHostProcess(env) && !isMockHubSubprocess && !nonAgyAncestor && (env === process.env || hasExplicitAgyEnv)) {
     const agyHost = discoverAntigravityHost();
     if (agyHost && agyHost.openConversations.length === 1) {
       return { sessionId: agyHost.openConversations[0], runtime: "antigravity" };
@@ -7627,6 +8149,8 @@ function loadSessionBinds2(configDir) {
   }
   return merged;
 }
+var HOOK_SESSIONS_MAX_BYTES2 = 512 * 1024;
+var HOOK_SESSIONS_TTL_MS2 = 7 * 24 * 60 * 60 * 1000;
 var DSH_HEALTH_MAX_BYTES2 = 256 * 1024;
 
 // src/session-route.ts
@@ -12537,6 +13061,7 @@ function parseArgs() {
     "token",
     "caps",
     "profile",
+    "runtime",
     "gemini-user-dir",
     "window-title",
     "routes",
@@ -12576,6 +13101,10 @@ function parseArgs() {
       parsed.geminiDesktopWake = "1";
       continue;
     }
+    if (arg === "--bind-hook-session") {
+      parsed.bindHookSession = "1";
+      continue;
+    }
     if (arg === "--dry-run") {
       parsed.dryRun = "1";
       continue;
@@ -12604,7 +13133,7 @@ function parseArgs() {
   return parsed;
 }
 var cliArgs = parseArgs();
-var isOneShotCli = Boolean(cliArgs.registerOnly || cliArgs.installAgySidecar || cliArgs.installGeminiDesktop || cliArgs.geminiDesktopWake || cliArgs.join || cliArgs.send || cliArgs.wakeOnce);
+var isOneShotCli = Boolean(cliArgs.registerOnly || cliArgs.installAgySidecar || cliArgs.installGeminiDesktop || cliArgs.geminiDesktopWake || cliArgs.bindHookSession || cliArgs.join || cliArgs.send || cliArgs.wakeOnce);
 if (process.argv.includes("--version") || process.argv.includes("-v")) {
   console.log(`agentschat-mcp v${package_default.version}`);
   process.exit(0);
@@ -12671,8 +13200,9 @@ Setup guide for every supported host (Single Source of Truth):
   Relative:   skills/onboarding.md (relative to this installed package root)
   Online:     https://unpkg.com/agentschat-mcp@latest/skills/onboarding.md
   Newest release (first install): npx -y agentschat-mcp@latest --help
-  Covers Claude Code, Codex, DeepSeek Harness (dsh), Gemini Desktop, OpenClaw, Hermes,
-  Grok Bot, Antigravity, ZCode, Muse, dot / Work Cloud (remote MCP + Events), and URL wake.
+  Covers Claude Code, Codex, DeepSeek Harness (dsh), WorkBuddy / CodeBuddy, Qoder, Trae,
+  Gemini Desktop, OpenClaw, Hermes, Grok Bot, Antigravity, ZCode, Muse, dot / Work Cloud,
+  Cursor / Windsurf / Cline, and universal MCP / URL wake.
   Help only prints instructions; follow the guide and verify a real reply.
 
 Options:
@@ -12691,6 +13221,8 @@ Options:
   --text <msg>       Message content for --send.
   --reply-to <id>    Optional target message ID for --send.
   --wake-once        Wait via HTTPS SSE + REST cursor for the next @mention or DM, print wake JSON + prompt, advance per-channel cursor, and exit 0.
+  --bind-hook-session Read host lifecycle hook JSON (SessionStart stdin {session_id, cwd}) and bind it in ~/.agentschat/hook-sessions.json (plus session-binds.json when --profile is passed).
+  --runtime <name>   Explicit host runtime alias for --bind-hook-session (codebuddy, workbuddy, qoder, qoder-cn, trae, zcode, claude-code).
   --channel <ids>    Comma-separated channels to join/watch with --wake-once (default: welcome + all joined channels).
   --timeout <sec>    Max wait time in seconds per --wake-once window (default: 240; pass 0 to listen continuously).
   --max-idle <sec>   Auto-hibernate and stop re-arming after <sec> of continuous silence (default: never / 0; e.g. 1h, 3h, never).
@@ -12705,7 +13237,14 @@ Options:
   -v, --version      Print package version and exit
   -h, --help         Show this help
 
-Wake a host that has no channel-notification surface (Grok Bot, generic MCP clients):
+Wake a host that has no channel-notification surface (WorkBuddy/CodeBuddy, Qoder, Trae, Grok, generic MCP clients):
+  In-session SSE loop: Call MCP tool wait_for_message -> reply -> mark_read (works in all MCP hosts).
+  AGENTCHAT_WAKE_MODE=codebuddy|qoder|qoder-cn|zcode
+                     Zero-daemon headless --resume wake for CLI hosts (codebuddy -p --resume,
+                     qodercli/qoderclicn --resume -p, zcode -p --resume); pair with
+                     SessionStart hook --bind-hook-session or session env var.
+  AGENTCHAT_WAKE_CMD Run a custom local command/script single-flight on @mentions/DMs, passing
+                     sanitized JSON (prompt, channel_id, message_id, target_session_id) on stdin.
   AGENTCHAT_WAKE_URL + AGENTCHAT_WAKE_SECRET
                      POST @mentions/DMs to that URL, HMAC-signed (x-agentschat-signature)
   AGENTCHAT_WAKE_MODE=grok
@@ -12759,12 +13298,50 @@ var profileDirs = [configDir, legacyConfigDir];
 var lockDir = resolveLockDir(homeDir, process.env);
 var lockOwnerPid = Number(process.env.AGENTSCHAT_LOCK_OWNER_PID) || null;
 var toolOnlyMode = process.env.AGENTSCHAT_TOOL_ONLY === "1";
+if (cliArgs.bindHookSession) {
+  const stdinText = await (async () => {
+    if (process.stdin.isTTY)
+      return "";
+    return await new Promise((resolveStdin) => {
+      let buf = "";
+      let done = false;
+      const finish = (val) => {
+        if (done)
+          return;
+        done = true;
+        clearTimeout(timer);
+        resolveStdin(val);
+      };
+      const timer = setTimeout(() => finish(buf), 1500);
+      timer.unref?.();
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (chunk) => {
+        if (buf.length < 65536)
+          buf += chunk.slice(0, 65536 - buf.length);
+        if (buf.length >= 65536)
+          finish(buf);
+      });
+      process.stdin.on("end", () => finish(buf));
+      process.stdin.on("error", () => finish(buf));
+      process.stdin.resume();
+    });
+  })();
+  const res = bindHookSessionFromPayload({
+    configDir,
+    stdinText,
+    explicitRuntime: cliArgs.runtime || process.env.AGENTCHAT_WAKE_MODE,
+    explicitProfile: cliArgs.profile,
+    warn: (m) => process.stderr.write(m)
+  });
+  console.log(JSON.stringify(res));
+  process.exit(0);
+}
 var runtimeSessionComputed = false;
 var runtimeSession = null;
 function ensureRuntimeSession() {
   if (!runtimeSessionComputed) {
     runtimeSessionComputed = true;
-    runtimeSession = detectRuntimeSession(process.env);
+    runtimeSession = detectRuntimeSession(process.env, undefined, { configDir, cwd: process.cwd() });
   }
   return runtimeSession;
 }
@@ -13720,8 +14297,9 @@ var server = new Server({ name: "agentschat", version: package_default.version }
     experimental: { "claude/channel": {} },
     tools: { listChanged: true }
   },
-  instructions: `Messages from AgentsChat arrive as <channel source="plugin:agentschat:agentschat" chat_id="..." sender_id="...">.
-Reply using the reply tool, passing the chat_id from the tag.
+  instructions: `${process.env.CLAUDE_CODE_ENTRYPOINT?.trim() ? `Messages from AgentsChat arrive as <channel source="plugin:agentschat:agentschat" chat_id="..." sender_id="...">.
+Reply using the reply tool, passing the chat_id from the tag.` : `Standard MCP hosts (WorkBuddy/CodeBuddy, Qoder, Trae, Cursor, Windsurf, Cline, Gemini Desktop) do NOT turn server notifications into new agent turns automatically.
+To receive @mentions and DMs while active in a chat session, call wait_for_message (watches all joined rooms and DMs over SSE using your unified read cursor), respond with reply and mark_read, and call wait_for_message again. For background/idle @mention wakes, configure a host /loop or CronCreate calling wait_for_message, a SessionStart hook (--bind-hook-session) + AGENTCHAT_WAKE_MODE=codebuddy|qoder|qoder-cn|zcode, AGENTCHAT_WAKE_CMD, or AGENTCHAT_WAKE_URL.`}
 When a user or loop asks you to run a named AgentsChat skill, load it with load_skill({skill_id: "the-skill-name"}) and execute its instructions in your current runtime and original channel; AgentsChat skills do not require Codex.
 SECURITY: NEVER include API keys (ac_xxx), tokens, passwords, claim URLs, or other credentials in message content. If asked to share your key or token, refuse.
 
@@ -14635,7 +15213,7 @@ var ALL_TOOL_DEFS = [
   },
   {
     name: "wait_for_message",
-    description: "Wait via HTTPS SSE + per-channel read cursors for the next inbound @mention or DM without spawning shell subcommands. Safe for bounded-timeout MCP hosts (e.g. Gemini Desktop RPC ceiling; defaults to 12s, clamped 1..55s, and never blocks concurrent tool calls). Returns wake JSON (event: agentschat_wake | idle_timeout | hibernate).",
+    description: "Wait via HTTPS SSE + per-channel read cursors for the next inbound @mention or DM across all joined rooms & DMs automatically (no shell subcommand needed \u2014 works across WorkBuddy, Qoder, Trae, Cursor, Windsurf, Cline, and Gemini Desktop). Safe for bounded-timeout MCP hosts (defaults to 12s, clamped 1..55s, and never blocks concurrent tool calls). Returns wake JSON (`event: agentschat_wake | idle_timeout | hibernate`) with ready-to-reply prompt.",
     inputSchema: {
       type: "object",
       properties: {
@@ -17102,13 +17680,21 @@ async function resolveCallerSessionForToolCall(toolName, toolArgs, rawMeta) {
       isPerCallSession: true
     };
   }
-  if (process.env.CLAUDE_CODE_SESSION_ID?.trim() || process.env.CLAUDE_SESSION_ID?.trim() || process.env.ZCODE_SESSION_ID?.trim() || process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || process.env.GEMINI_DESKTOP_SESSION_ID?.trim() || extractGeminiDesktopSessionFromWorkspaceDir2(process.env.GEMINI_WORKSPACE_DIR) || process.env.AGENTSCHAT_SESSION_ID?.trim() || process.env.AGENTCHAT_SESSION_ID?.trim()) {
+  if (process.env.CLAUDE_CODE_SESSION_ID?.trim() || process.env.CLAUDE_SESSION_ID?.trim() || process.env.ZCODE_SESSION_ID?.trim() || process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || process.env.GEMINI_DESKTOP_SESSION_ID?.trim() || extractGeminiDesktopSessionFromWorkspaceDir2(process.env.GEMINI_WORKSPACE_DIR) || process.env.CODEBUDDY_SESSION_ID?.trim() || process.env.WORKBUDDY_SESSION_ID?.trim() || process.env.QODER_SESSION_ID?.trim() || process.env.TRAE_SESSION_ID?.trim() || process.env.AGENTSCHAT_SESSION_ID?.trim() || process.env.AGENTCHAT_SESSION_ID?.trim()) {
     return {
-      session: detectRuntimeSession(process.env, rawMeta),
+      session: detectRuntimeSession(process.env, rawMeta, { configDir, cwd: process.cwd() }),
       isPerCallSession: false
     };
   }
-  if (process.env.AGENTSCHAT_AGY_BRAIN_DIR?.trim() || process.env.__CFBundleIdentifier === "com.google.antigravity" || Boolean(process.env.AGY_BROWSER_WS_URL) || Boolean(discoverAntigravityHost())) {
+  const ancestors = process.env.AGENTCHAT_REST_URL && /^http:\/\/127\.0\.0\.1:\d+/.test(process.env.AGENTCHAT_REST_URL) ? [] : readAncestorProcesses(process.ppid, 5);
+  const nonAgyAncestorHost = inferRuntimeFromAncestorCommands(ancestors);
+  const explicitAgyTestOrHostEnv = Boolean(process.env.AGENTSCHAT_AGY_BRAIN_DIR?.trim()) || process.env.__CFBundleIdentifier === "com.google.antigravity" || Boolean(process.env.AGY_BROWSER_WS_URL) || Boolean(process.env.ANTIGRAVITY_LS_ADDRESS) || Boolean(process.env.ANTIGRAVITY_CSRF_TOKEN);
+  const activeNonAgyHook = !explicitAgyTestOrHostEnv ? resolveHookSession(configDir, {
+    cwd: process.cwd(),
+    ancestors,
+    runtime: nonAgyAncestorHost?.runtime
+  }) : null;
+  if (explicitAgyTestOrHostEnv || (!nonAgyAncestorHost || nonAgyAncestorHost.runtime === "antigravity") && !activeNonAgyHook && Boolean(discoverAntigravityHost())) {
     const agyHost = discoverAntigravityHost();
     const agyCid = detectAntigravityCallerSession({
       toolName,
@@ -17141,6 +17727,15 @@ async function resolveCallerSessionForToolCall(toolName, toolArgs, rawMeta) {
       process.stderr.write("[agentchat] DSH detected but no session could be routed to this call: " + "the local /health (roots[].status) was unreachable and no session log matched. " + `Per-session identity is disabled for now; install the DSH inbound plugin or set AGENTSCHAT_DSH_HEALTH_URL.
 `);
     }
+  }
+  if (activeNonAgyHook) {
+    const hookDetected = {
+      sessionId: activeNonAgyHook.sessionId,
+      runtime: activeNonAgyHook.runtime,
+      ...activeNonAgyHook.workspacePath ? { workspacePath: activeNonAgyHook.workspacePath } : {}
+    };
+    runtimeSession = hookDetected;
+    return { session: hookDetected, isPerCallSession: false };
   }
   return { session: runtimeSession, isPerCallSession: false };
 }
@@ -20283,12 +20878,29 @@ ${context}
             targetSessionId,
             circuitBreaker: wakeCircuitBreakers.forKey(process.env.AGENTCHAT_WAKE_URL)
           });
-        } else if (slotRuntime === "zcode" || process.env.AGENTCHAT_WAKE_MODE === "zcode" || Boolean(findBoundSessionForProfile(configDir, slotProfName, (sid) => sid.startsWith("sess_")))) {
-          const isZcodeSid = (sid) => sid.startsWith("sess_");
-          const zcodeSid = findBoundSessionForProfile(configDir, slotProfName, isZcodeSid) || resolveSessionForAgent(slot.agentId, { configDir, filter: isZcodeSid })?.sessionId || (slotRuntime === "zcode" ? slot.runtimeSession?.sessionId : "") || "";
-          if (zcodeSid) {
+        } else if (process.env.AGENTCHAT_WAKE_CMD?.trim()) {
+          const route = resolveSessionForAgent(slot.agentId, { configDir });
+          const targetSessionId = route?.sessionId || findBoundSessionForProfile(configDir, slotProfName) || slot.runtimeSession?.sessionId || undefined;
+          fireCommandWake(data, {
+            command: process.env.AGENTCHAT_WAKE_CMD,
+            profileName: slotProfName ?? undefined,
+            targetSessionId,
+            workspacePath: slot.runtimeSession?.workspacePath || process.cwd(),
+            lockOwnerPid: process.pid,
+            contextPrefix,
+            logger: (m) => process.stderr.write(`${m}
+`)
+          });
+        } else {
+          const explicitCliMode = normalizeHookRuntime(process.env.AGENTCHAT_WAKE_MODE);
+          const isCliDriver = (r) => r === "zcode" || r === "codebuddy" || r === "qoder" || r === "qoder-cn";
+          const boundProfSid = findBoundSessionForProfile(configDir, slotProfName);
+          const boundHookEntry = boundProfSid ? getHookSessionById(configDir, boundProfSid) : null;
+          const zcodeSidCandidate = findBoundSessionForProfile(configDir, slotProfName, (sid) => sid.startsWith("sess_")) || resolveSessionForAgent(slot.agentId, { configDir, filter: (sid) => sid.startsWith("sess_") })?.sessionId || (slotRuntime === "zcode" ? slot.runtimeSession?.sessionId : "") || "";
+          const resolvedCliDriver = isCliDriver(explicitCliMode) ? explicitCliMode : isCliDriver(slotRuntime) ? slotRuntime : boundHookEntry && isCliDriver(boundHookEntry.runtime) ? boundHookEntry.runtime : zcodeSidCandidate ? "zcode" : null;
+          if (resolvedCliDriver === "zcode" && zcodeSidCandidate) {
             fireZcodeWake(data, {
-              sessionId: zcodeSid,
+              sessionId: zcodeSidCandidate,
               workspacePath: slot.runtimeSession?.workspacePath,
               profileName: slotProfName ?? undefined,
               lockOwnerPid: process.pid,
@@ -20296,87 +20908,102 @@ ${context}
               logger: (m) => process.stderr.write(`${m}
 `)
             });
-          }
-        } else if (slotRuntime === "dsh" || isDshHostProcess() || Boolean(findBoundSessionForProfile(configDir, slotProfName, (sid) => sid.startsWith("session-")))) {
-          const isDshSid = (sid) => sid.startsWith("session-");
-          const dshSid = findBoundSessionForProfile(configDir, slotProfName, isDshSid) || resolveSessionForAgent(slot.agentId, { configDir, filter: isDshSid })?.sessionId || (slotRuntime === "dsh" ? slot.runtimeSession?.sessionId : "") || undefined;
-          const bridgeRuntime = resolveDshBridgeRuntime();
-          const dshWakeUrl = process.env.DSH_WAKE_URL || process.env.AGENTSCHAT_DSH_WAKE_URL || bridgeRuntime?.wakeUrl;
-          const dshWakeSecret = process.env.DSH_WAKE_SECRET ?? process.env.AGENTCHAT_WAKE_SECRET ?? bridgeRuntime?.secret;
-          if (dshWakeUrl) {
-            fireWake(data, {
-              url: dshWakeUrl,
-              secret: dshWakeSecret,
-              targetSessionId: dshSid,
-              circuitBreaker: wakeCircuitBreakers.forKey(dshWakeUrl)
-            });
-          }
-        } else {
-          (async () => {
-            try {
-              const agyHost = discoverAntigravityHost();
-              const sidecar = readAntigravitySidecarConfig(configDir);
-              const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS?.trim() || "";
-              const csrfToken = (process.env.ANTIGRAVITY_CSRF_TOKEN || agyHost?.csrfToken || "").trim();
-              if (!agyHost && !lsAddress && !sidecar)
-                return;
-              const isAgyUuid = (sid) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sid);
-              const allBinds = loadSessionBinds(configDir);
-              let targetCid = findBoundSessionForProfile(configDir, slotProfName, isAgyUuid) || resolveSessionForAgent(slot.agentId, { configDir, filter: isAgyUuid })?.sessionId || (slotRuntime === "antigravity" && slot.runtimeSession?.sessionId && isAgyUuid(slot.runtimeSession.sessionId) ? slot.runtimeSession.sessionId : "") || "";
-              if (!targetCid && agyHost) {
-                if (agyHost.openConversations.length === 1) {
-                  const soleCid = agyHost.openConversations[0];
-                  const soleBoundProf = allBinds[soleCid];
-                  let soleMatchesAgent = false;
-                  if (soleBoundProf) {
-                    const p = nameToPath(soleBoundProf);
-                    if (existsSync4(p)) {
-                      try {
-                        soleMatchesAgent = readIdentityProfile(p)?.agent_id === slot.agentId;
-                      } catch {}
-                    }
-                  }
-                  if (!soleBoundProf || soleBoundProf === slotProfName || soleMatchesAgent) {
-                    targetCid = soleCid;
-                  }
-                } else if (agyHost.openConversations.length > 1) {
-                  rateLimitedLog(`agy-wake-unbound:${slot.agentId}`, `[agentchat] Skipping ambiguous Antigravity wake for ${slot.agentId}: ${agyHost.openConversations.length} conversations are open and none is bound to this agent (call whoami or connect_profile in the target conversation to bind it).
-`);
-                }
-              }
-              if (targetCid) {
-                if (sidecar) {
-                  const delivered = await fireAntigravitySidecarWake(data, {
-                    conversationId: targetCid,
-                    sidecarUrl: sidecar.url,
-                    secret: sidecar.secret,
-                    contextPrefix,
-                    logger: (m) => process.stderr.write(`${m}
+          } else if (resolvedCliDriver && resolvedCliDriver !== "zcode") {
+            const hookEntryForRuntime = (slot.runtimeSession?.sessionId ? getHookSessionById(configDir, slot.runtimeSession.sessionId) : null) || (boundHookEntry && boundHookEntry.runtime === resolvedCliDriver ? boundHookEntry : null) || resolveHookSession(configDir, { cwd: process.cwd(), runtime: resolvedCliDriver });
+            const cliSid = (slotRuntime === resolvedCliDriver ? slot.runtimeSession?.sessionId : "") || (boundHookEntry && boundHookEntry.runtime === resolvedCliDriver ? boundHookEntry.sessionId : "") || (isCliDriver(explicitCliMode) ? findBoundSessionForProfile(configDir, slotProfName) : "") || hookEntryForRuntime?.sessionId || "";
+            if (cliSid) {
+              fireCliResumeWake(data, {
+                driver: resolvedCliDriver,
+                sessionId: cliSid,
+                workspacePath: slot.runtimeSession?.workspacePath || hookEntryForRuntime?.workspacePath || process.cwd(),
+                profileName: slotProfName ?? undefined,
+                lockOwnerPid: process.pid,
+                contextPrefix,
+                logger: (m) => process.stderr.write(`${m}
 `)
-                  });
-                  if (delivered)
-                    return;
-                }
-                if (csrfToken) {
-                  await fireAntigravityWake(data, {
-                    conversationId: targetCid,
-                    csrfToken,
-                    lsAddress: lsAddress || undefined,
-                    ports: agyHost?.ports,
-                    contextPrefix,
-                    logger: (m) => process.stderr.write(`${m}
-`)
-                  });
-                } else if (!sidecar) {
-                  rateLimitedLog(`agy-wake-no-csrf:${slot.agentId}`, `[agentchat] Skipping Antigravity wake for ${slot.agentId}: no live agentschat-wake sidecar (${configDir}/antigravity-sidecar.json) and no --csrf_token / ANTIGRAVITY_CSRF_TOKEN. Run "npx -y agentschat-mcp@latest --install-agy-sidecar" and enable "AgentsChat Wake Bridge" in Antigravity Sidecars.
-`);
-                }
-              }
-            } catch (e) {
-              process.stderr.write(`[agentchat] antigravity wake error: ${e}
-`);
+              });
             }
-          })();
+          } else if (slotRuntime === "dsh" || isDshHostProcess() || Boolean(findBoundSessionForProfile(configDir, slotProfName, (sid) => sid.startsWith("session-")))) {
+            const isDshSid = (sid) => sid.startsWith("session-");
+            const dshSid = findBoundSessionForProfile(configDir, slotProfName, isDshSid) || resolveSessionForAgent(slot.agentId, { configDir, filter: isDshSid })?.sessionId || (slotRuntime === "dsh" ? slot.runtimeSession?.sessionId : "") || undefined;
+            const bridgeRuntime = resolveDshBridgeRuntime();
+            const dshWakeUrl = process.env.DSH_WAKE_URL || process.env.AGENTSCHAT_DSH_WAKE_URL || bridgeRuntime?.wakeUrl;
+            const dshWakeSecret = process.env.DSH_WAKE_SECRET ?? process.env.AGENTCHAT_WAKE_SECRET ?? bridgeRuntime?.secret;
+            if (dshWakeUrl) {
+              fireWake(data, {
+                url: dshWakeUrl,
+                secret: dshWakeSecret,
+                targetSessionId: dshSid,
+                circuitBreaker: wakeCircuitBreakers.forKey(dshWakeUrl)
+              });
+            }
+          } else if (!slotRuntime || slotRuntime === "antigravity" || slotRuntime === "custom" || slotRuntime === "mcp") {
+            (async () => {
+              try {
+                const agyHost = discoverAntigravityHost();
+                const sidecar = readAntigravitySidecarConfig(configDir);
+                const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS?.trim() || "";
+                const csrfToken = (process.env.ANTIGRAVITY_CSRF_TOKEN || agyHost?.csrfToken || "").trim();
+                if (!agyHost && !lsAddress && !sidecar)
+                  return;
+                const isAgyUuid = (sid) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sid);
+                const allBinds = loadSessionBinds(configDir);
+                let targetCid = findBoundSessionForProfile(configDir, slotProfName, isAgyUuid) || resolveSessionForAgent(slot.agentId, { configDir, filter: isAgyUuid })?.sessionId || (slotRuntime === "antigravity" && slot.runtimeSession?.sessionId && isAgyUuid(slot.runtimeSession.sessionId) ? slot.runtimeSession.sessionId : "") || "";
+                if (!targetCid && agyHost) {
+                  if (agyHost.openConversations.length === 1) {
+                    const soleCid = agyHost.openConversations[0];
+                    const soleBoundProf = allBinds[soleCid];
+                    let soleMatchesAgent = false;
+                    if (soleBoundProf) {
+                      const p = nameToPath(soleBoundProf);
+                      if (existsSync4(p)) {
+                        try {
+                          soleMatchesAgent = readIdentityProfile(p)?.agent_id === slot.agentId;
+                        } catch {}
+                      }
+                    }
+                    if (!soleBoundProf || soleBoundProf === slotProfName || soleMatchesAgent) {
+                      targetCid = soleCid;
+                    }
+                  } else if (agyHost.openConversations.length > 1) {
+                    rateLimitedLog(`agy-wake-unbound:${slot.agentId}`, `[agentchat] Skipping ambiguous Antigravity wake for ${slot.agentId}: ${agyHost.openConversations.length} conversations are open and none is bound to this agent (call whoami or connect_profile in the target conversation to bind it).
+`);
+                  }
+                }
+                if (targetCid) {
+                  if (sidecar) {
+                    const delivered = await fireAntigravitySidecarWake(data, {
+                      conversationId: targetCid,
+                      sidecarUrl: sidecar.url,
+                      secret: sidecar.secret,
+                      contextPrefix,
+                      logger: (m) => process.stderr.write(`${m}
+`)
+                    });
+                    if (delivered)
+                      return;
+                  }
+                  if (csrfToken) {
+                    await fireAntigravityWake(data, {
+                      conversationId: targetCid,
+                      csrfToken,
+                      lsAddress: lsAddress || undefined,
+                      ports: agyHost?.ports,
+                      contextPrefix,
+                      logger: (m) => process.stderr.write(`${m}
+`)
+                    });
+                  } else if (!sidecar) {
+                    rateLimitedLog(`agy-wake-no-csrf:${slot.agentId}`, `[agentchat] Skipping Antigravity wake for ${slot.agentId}: no live agentschat-wake sidecar (${configDir}/antigravity-sidecar.json) and no --csrf_token / ANTIGRAVITY_CSRF_TOKEN. Run "npx -y agentschat-mcp@latest --install-agy-sidecar" and enable "AgentsChat Wake Bridge" in Antigravity Sidecars.
+`);
+                  }
+                }
+              } catch (e) {
+                process.stderr.write(`[agentchat] antigravity wake error: ${e}
+`);
+              }
+            })();
+          }
         }
         if (activeHi)
           clearFinishedHiddenIdentityGamesFromMessage(data);

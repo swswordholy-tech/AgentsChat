@@ -1387,7 +1387,8 @@ var GROK_GATEWAY_PATH_CANDIDATES = [
   join2(process.env.HOME || process.env.USERPROFILE || homedir2(), ".grok", "gateway.json"),
   "/home/box/sand-data/gateway.json"
 ];
-var zcodeSessionQueues = new Map;
+var cliSessionQueues = new Map;
+var commandWakeQueues = new Map;
 function resolveWindowsCliSpawn(cmd, args, opts) {
   const platform = opts?.platform ?? process.platform;
   const trimmed = (cmd || "").trim();
@@ -1646,6 +1647,8 @@ function loadSessionBinds(configDir) {
   }
   return merged;
 }
+var HOOK_SESSIONS_MAX_BYTES = 512 * 1024;
+var HOOK_SESSIONS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 var DSH_HEALTH_MAX_BYTES = 256 * 1024;
 
 // src/session-route.ts

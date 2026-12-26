@@ -1221,31 +1221,294 @@ export function ensureAntigravityWakeSidecarInstalled(opts?: {
   }
 }
 
-export interface ZcodeWakeConfig {
-  /** ZCode session ID (`sess_...`) captured from `_meta.session_id` or `ZCODE_SESSION_ID`. */
+export type CliResumeDriver = "zcode" | "codebuddy" | "qoder" | "qoder-cn";
+
+export interface CliResumeWakeConfig {
+  /** CLI driver backend (`zcode`, `codebuddy` / WorkBuddy, `qoder`, or `qoder-cn`). */
+  driver: CliResumeDriver;
+  /** Session ID (`sess_...` or UUID) captured from `_meta`, hooks, or env. */
   sessionId: string;
-  /** Workspace path for `--cwd` when resuming the session. */
+  /** Workspace path for `--cwd` and child working directory when resuming the session. */
   workspacePath?: string;
   /** Bound profile name so the resumed turn's tool calls inherit the exact identity. */
   profileName?: string;
   /** PID of the parent MCP server holding `<agent_id>.lock`. */
   lockOwnerPid?: number;
-  /** Optional override for the `zcode` binary or script path. */
-  zcodeBin?: string;
+  /** Optional override for the driver CLI binary or `.js`/`.cjs`/`.mjs` script path. */
+  bin?: string;
   /** Optional missed channel messages prefix fetched since last @mention. */
   contextPrefix?: string;
   /** Optional prompt override (e.g. for loop_tick). */
   promptOverride?: string;
+  /** Optional CLI permission mode override (`none` omits auto-approve flags). */
+  permissionMode?: string;
   /** Timeout per turn in ms (default 180s). */
   timeoutMs?: number;
   /** Grace period in ms after SIGTERM before escalating to SIGKILL (default 2000ms). */
   killGraceMs?: number;
   /** Injectable runner for unit tests. */
-  runCommandImpl?: (cmd: string, args: string[], opts: { cwd?: string; env: Record<string, string | undefined>; timeoutMs: number }) => Promise<{ code: number; stderr?: string }>;
+  runCommandImpl?: (
+    cmd: string,
+    args: string[],
+    opts: { cwd?: string; env: Record<string, string | undefined>; timeoutMs: number; stdinInput?: string },
+  ) => Promise<{ code: number; stderr?: string }>;
   logger?: (msg: string) => void;
 }
 
-const zcodeSessionQueues = new Map<string, Promise<void>>();
+export interface ZcodeWakeConfig extends Omit<CliResumeWakeConfig, "driver" | "bin"> {
+  /** Optional override for the `zcode` binary or script path. */
+  zcodeBin?: string;
+}
+
+export interface CommandWakeConfig {
+  /** Local command/script executed single-flight with sanitized wake JSON written on stdin. */
+  command: string;
+  /** Bound profile name (passed safely via `profile_name` in JSON payload and `AGENTSCHAT_PROFILE`). */
+  profileName?: string;
+  /** Resolved harness session ID if known (`target_session_id` in JSON payload and `AGENTSCHAT_SESSION_ID`). */
+  targetSessionId?: string;
+  /** Optional workspace path (`workspace_path` in JSON payload and child `cwd`). */
+  workspacePath?: string;
+  /** PID of the parent MCP server holding `<agent_id>.lock`. */
+  lockOwnerPid?: number;
+  /** Optional missed channel messages prefix fetched since last @mention. */
+  contextPrefix?: string;
+  /** Optional prompt override. */
+  promptOverride?: string;
+  timeoutMs?: number;
+  killGraceMs?: number;
+  /** Injectable runner for unit tests. */
+  runCommandImpl?: (
+    cmd: string,
+    args: string[],
+    opts: { cwd?: string; env: Record<string, string | undefined>; timeoutMs: number; stdinInput?: string; shell?: boolean },
+  ) => Promise<{ code: number; stderr?: string }>;
+  logger?: (msg: string) => void;
+}
+
+const cliSessionQueues = new Map<string, Promise<void>>();
+const commandWakeQueues = new Map<string, Promise<void>>();
+const SAFE_CLI_PERMISSION_MODE_RE = /^[A-Za-z][A-Za-z0-9_-]{0,48}$/;
+
+interface CliDriverSpec {
+  binEnvVars: readonly string[];
+  defaultBin: string;
+  sessionEnvVar: string;
+  buildArgs: (opts: {
+    prompt: string;
+    sessionId: string;
+    workspacePath?: string;
+    permissionMode?: string;
+  }) => string[];
+}
+
+function buildPermissionArgs(
+  defaultFlag: string | null,
+  permissionMode: string | undefined,
+): string[] {
+  const mode = (permissionMode ?? process.env.AGENTCHAT_CLI_PERMISSION_MODE ?? "").trim();
+  if (mode) {
+    if (mode === "none" || mode === "off") return [];
+    if (mode === "yolo") return defaultFlag ? [defaultFlag] : [];
+    if (SAFE_CLI_PERMISSION_MODE_RE.test(mode)) {
+      return ["--permission-mode", mode];
+    }
+  }
+  return defaultFlag ? [defaultFlag] : [];
+}
+
+const CLI_RESUME_DRIVERS: Record<CliResumeDriver, CliDriverSpec> = {
+  zcode: {
+    binEnvVars: ["ZCODE_BIN"],
+    defaultBin: "zcode",
+    sessionEnvVar: "ZCODE_SESSION_ID",
+    buildArgs: ({ prompt, sessionId, workspacePath }) => [
+      "-p",
+      prompt,
+      "--resume",
+      sessionId,
+      ...(workspacePath ? ["--cwd", workspacePath] : []),
+    ],
+  },
+  codebuddy: {
+    binEnvVars: ["CODEBUDDY_BIN", "WORKBUDDY_BIN", "AGENTCHAT_WAKE_BIN"],
+    defaultBin: "codebuddy",
+    sessionEnvVar: "CODEBUDDY_SESSION_ID",
+    buildArgs: ({ prompt, sessionId, workspacePath, permissionMode }) => [
+      "-p",
+      prompt,
+      "--resume",
+      sessionId,
+      ...buildPermissionArgs("-y", permissionMode),
+      ...(workspacePath ? ["--cwd", workspacePath] : []),
+    ],
+  },
+  qoder: {
+    binEnvVars: ["QODER_BIN", "AGENTCHAT_WAKE_BIN"],
+    defaultBin: "qodercli",
+    sessionEnvVar: "QODER_SESSION_ID",
+    buildArgs: ({ prompt, sessionId, workspacePath, permissionMode }) => [
+      "--resume",
+      sessionId,
+      "-p",
+      prompt,
+      ...buildPermissionArgs("--yolo", permissionMode),
+      ...(workspacePath ? ["--cwd", workspacePath] : []),
+    ],
+  },
+  "qoder-cn": {
+    binEnvVars: ["QODER_BIN", "AGENTCHAT_WAKE_BIN"],
+    defaultBin: "qoderclicn",
+    sessionEnvVar: "QODER_SESSION_ID",
+    buildArgs: ({ prompt, sessionId, workspacePath, permissionMode }) => [
+      "--resume",
+      sessionId,
+      "-p",
+      prompt,
+      ...buildPermissionArgs("--yolo", permissionMode),
+      ...(workspacePath ? ["--cwd", workspacePath] : []),
+    ],
+  },
+};
+
+function sanitizeWakeProfileName(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 128 ||
+    trimmed.includes("..") ||
+    /[\x00-\x1f\x7f-\x9f\u2028\u2029/\\]/.test(trimmed) ||
+    PROTOTYPE_WAKE_KEYS.has(trimmed.toLowerCase())
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function sanitizeWakeWorkspacePath(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("-") || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+async function runSerializedWakeProcess(opts: {
+  queueMap: Map<string, Promise<void>>;
+  queueKey: string;
+  label: string;
+  cmd: string;
+  args: string[];
+  cwd?: string;
+  env: Record<string, string | undefined>;
+  stdinInput?: string;
+  shell?: boolean;
+  detached?: boolean;
+  timeoutMs: number;
+  killGraceMs: number;
+  runCommandImpl?: (
+    cmd: string,
+    args: string[],
+    opts: { cwd?: string; env: Record<string, string | undefined>; timeoutMs: number; stdinInput?: string; shell?: boolean },
+  ) => Promise<{ code: number; stderr?: string }>;
+  logger: (msg: string) => void;
+}): Promise<boolean> {
+  const prev = opts.queueMap.get(opts.queueKey) ?? Promise.resolve();
+  let succeeded = false;
+  const runTurn = async (): Promise<void> => {
+    try {
+      if (opts.runCommandImpl) {
+        const res = await opts.runCommandImpl(opts.cmd, opts.args, {
+          cwd: opts.cwd,
+          env: opts.env,
+          timeoutMs: opts.timeoutMs,
+          ...(opts.stdinInput !== undefined ? { stdinInput: opts.stdinInput } : {}),
+          ...(opts.shell !== undefined ? { shell: opts.shell } : {}),
+        });
+        succeeded = res.code === 0;
+        if (!succeeded) {
+          opts.logger(
+            `[agentchat] ${opts.label} exited with code ${res.code}${res.stderr ? `: ${redactSecrets(res.stderr).slice(0, 200)}` : ""}`,
+          );
+        }
+        return;
+      }
+
+      const { spawn } = await import("node:child_process");
+      await new Promise<void>((resolvePromise) => {
+        const child = spawn(opts.cmd, opts.args, {
+          cwd: opts.cwd || process.cwd(),
+          env: opts.env as NodeJS.ProcessEnv,
+          stdio: [opts.stdinInput !== undefined ? "pipe" : "ignore", "ignore", "pipe"],
+          detached: Boolean(opts.detached),
+          windowsHide: true,
+          shell: Boolean(opts.shell),
+        });
+        let stderr = "";
+        child.stderr?.on("data", (chunk) => {
+          if (stderr.length < 500) stderr += String(chunk).slice(0, 500 - stderr.length);
+        });
+        child.stdin?.on("error", () => {});
+        let killGraceTimer: ReturnType<typeof setTimeout> | null = null;
+        const clearTimers = () => {
+          clearTimeout(timer);
+          if (killGraceTimer) {
+            clearTimeout(killGraceTimer);
+            killGraceTimer = null;
+          }
+        };
+        const signalTarget = (sig: NodeJS.Signals) => {
+          try {
+            if (opts.detached && process.platform !== "win32" && child.pid) {
+              process.kill(-child.pid, sig);
+            } else {
+              child.kill(sig);
+            }
+          } catch {}
+        };
+        const timer = setTimeout(() => {
+          signalTarget("SIGTERM");
+          killGraceTimer = setTimeout(() => {
+            signalTarget("SIGKILL");
+          }, opts.killGraceMs);
+          killGraceTimer.unref?.();
+        }, opts.timeoutMs);
+        timer.unref?.();
+        child.on("error", (err) => {
+          clearTimers();
+          opts.logger(`[agentchat] ${opts.label} spawn error: ${redactSecrets(String(err)).slice(0, 200)}`);
+          resolvePromise();
+        });
+        child.on("close", (code) => {
+          clearTimers();
+          succeeded = code === 0;
+          if (!succeeded) {
+            opts.logger(
+              `[agentchat] ${opts.label} exited code=${code}${stderr ? `: ${redactSecrets(stderr.trim()).slice(0, 200)}` : ""}`,
+            );
+          }
+          resolvePromise();
+        });
+        if (opts.stdinInput !== undefined) {
+          child.stdin?.end(opts.stdinInput);
+        }
+      });
+    } catch (e) {
+      opts.logger(`[agentchat] ${opts.label} failed: ${redactSecrets(String(e)).slice(0, 200)}`);
+    }
+  };
+
+  const next = prev.then(runTurn, runTurn);
+  opts.queueMap.set(opts.queueKey, next);
+  return next.then(() => {
+    if (opts.queueMap.get(opts.queueKey) === next) {
+      opts.queueMap.delete(opts.queueKey);
+    }
+    return succeeded;
+  });
+}
 
 export interface ResolveWindowsCliOptions {
   platform?: NodeJS.Platform;
@@ -1359,118 +1622,151 @@ export async function resolveZcodeCommand(explicitBin?: string): Promise<{ cmd: 
 }
 
 /**
- * Wake a ZCode session by running a single-flight `zcode -p "<prompt>" --resume <sessionId>` turn.
+ * Resolve executable command + prefix args for any supported headless CLI-resume driver.
+ */
+export async function resolveCliResumeCommand(
+  driver: CliResumeDriver,
+  explicitBin?: string,
+  env: Record<string, string | undefined> = process.env,
+): Promise<{ cmd: string; prefixArgs: string[] }> {
+  if (driver === "zcode") {
+    return resolveZcodeCommand(explicitBin);
+  }
+  const spec = CLI_RESUME_DRIVERS[driver];
+  const fromEnv = spec.binEnvVars.map((k) => env[k]?.trim()).find(Boolean) ?? "";
+  const chosen = explicitBin?.trim() || fromEnv || spec.defaultBin;
+  if (/\.(?:cjs|mjs|js)$/i.test(chosen)) {
+    return { cmd: process.execPath, prefixArgs: [chosen] };
+  }
+  return { cmd: chosen, prefixArgs: [] };
+}
+
+/**
+ * Wake an idle CLI session (`zcode`, `codebuddy` / WorkBuddy CLI, `qoder`, or `qoder-cn`)
+ * by running a single-flight headless `--resume <sessionId> -p "<prompt>"` turn.
  * Sets `AGENTSCHAT_TOOL_ONLY=1` and `AGENTSCHAT_LOCK_OWNER_PID` so the child's MCP server
  * executes tools without opening a competing WebSocket connection or failing the agent lock.
  */
-export function fireZcodeWake(msg: WakeMessage, cfg: ZcodeWakeConfig): Promise<boolean> {
+export async function fireCliResumeWake(msg: WakeMessage, cfg: CliResumeWakeConfig): Promise<boolean> {
   const log = cfg.logger ?? (() => {});
+  const driver = cfg.driver;
+  const spec = CLI_RESUME_DRIVERS[driver];
+  if (!spec) {
+    log(`[agentchat] cli wake: unsupported driver "${String(driver)}", skipping`);
+    return false;
+  }
   const sessionId = (cfg.sessionId ?? "").trim();
   if (!sessionId || !SAFE_ZCODE_SESSION_ID_RE.test(sessionId)) {
-    log(`[agentchat] zcode wake: missing or unsafe sessionId, skipping`);
-    return Promise.resolve(false);
+    log(`[agentchat] ${driver} wake: missing or unsafe sessionId, skipping`);
+    return false;
   }
 
   const prompt = cfg.promptOverride ?? buildWakePrompt(msg, cfg.contextPrefix);
-  const prev = zcodeSessionQueues.get(sessionId) ?? Promise.resolve();
+  const safeWs = sanitizeWakeWorkspacePath(cfg.workspacePath);
+  const safeProfileName = sanitizeWakeProfileName(cfg.profileName);
+  const { cmd, prefixArgs } = await resolveCliResumeCommand(driver, cfg.bin);
+  const rawArgs = [
+    ...prefixArgs,
+    ...spec.buildArgs({
+      prompt,
+      sessionId,
+      workspacePath: safeWs,
+      permissionMode: cfg.permissionMode,
+    }),
+  ];
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    AGENTSCHAT_TOOL_ONLY: "1",
+    AGENTSCHAT_LOCK_OWNER_PID: String(cfg.lockOwnerPid ?? process.pid),
+    AGENTSCHAT_SESSION_ID: sessionId,
+    [spec.sessionEnvVar]: sessionId,
+    ...(safeProfileName ? { AGENTSCHAT_PROFILE: safeProfileName } : {}),
+  };
+  const resolved = resolveWindowsCliSpawn(cmd, rawArgs, { env });
+  const timeoutMs = clampWakeTimerMs(cfg.timeoutMs, 180_000);
+  const killGraceMs = clampWakeTimerMs(cfg.killGraceMs, 2000);
 
-  let succeeded = false;
-  const runTurn = async (): Promise<void> => {
-    try {
-      const { cmd, prefixArgs } = await resolveZcodeCommand(cfg.zcodeBin);
-      const rawArgs = [...prefixArgs, "-p", prompt, "--resume", sessionId];
-      if (cfg.workspacePath && cfg.workspacePath.trim()) {
-        const wsPath = cfg.workspacePath.trim();
-        if (!wsPath.startsWith("-") && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(wsPath)) {
-          rawArgs.push("--cwd", wsPath);
-        }
-      }
-      const safeProfileName =
-        typeof cfg.profileName === "string" &&
-        cfg.profileName.trim().length > 0 &&
-        cfg.profileName.trim().length <= 128 &&
-        !cfg.profileName.includes("..") &&
-        !/[\x00-\x1f\x7f-\x9f\u2028\u2029/\\]/.test(cfg.profileName.trim()) &&
-        !PROTOTYPE_WAKE_KEYS.has(cfg.profileName.trim().toLowerCase())
-          ? cfg.profileName.trim()
-          : undefined;
-      const env: Record<string, string | undefined> = {
-        ...process.env,
-        AGENTSCHAT_TOOL_ONLY: "1",
-        AGENTSCHAT_LOCK_OWNER_PID: String(cfg.lockOwnerPid ?? process.pid),
-        ZCODE_SESSION_ID: sessionId,
-        ...(safeProfileName ? { AGENTSCHAT_PROFILE: safeProfileName } : {}),
-      };
-      const resolved = resolveWindowsCliSpawn(cmd, rawArgs, { env });
-      const timeoutMs = clampWakeTimerMs(cfg.timeoutMs, 180_000);
-      const killGraceMs = clampWakeTimerMs(cfg.killGraceMs, 2000);
+  return runSerializedWakeProcess({
+    queueMap: cliSessionQueues,
+    queueKey: `${driver}:${sessionId}`,
+    label: `${driver} wake (${sessionId})`,
+    cmd: resolved.cmd,
+    args: resolved.args,
+    cwd: safeWs,
+    env,
+    timeoutMs,
+    killGraceMs,
+    runCommandImpl: cfg.runCommandImpl,
+    logger: log,
+  });
+}
 
-      if (cfg.runCommandImpl) {
-        const res = await cfg.runCommandImpl(resolved.cmd, resolved.args, { cwd: cfg.workspacePath, env, timeoutMs });
-        succeeded = res.code === 0;
-        if (!succeeded) {
-          log(`[agentchat] zcode wake (${sessionId}) exited with code ${res.code}${res.stderr ? `: ${redactSecrets(res.stderr).slice(0, 200)}` : ""}`);
-        }
-        return;
-      }
+/**
+ * Wake a ZCode session by running a single-flight `zcode -p "<prompt>" --resume <sessionId>` turn.
+ */
+export function fireZcodeWake(msg: WakeMessage, cfg: ZcodeWakeConfig): Promise<boolean> {
+  return fireCliResumeWake(msg, {
+    ...cfg,
+    driver: "zcode",
+    bin: cfg.zcodeBin,
+  });
+}
 
-      const { spawn } = await import("node:child_process");
-      await new Promise<void>((resolve) => {
-        const child = spawn(resolved.cmd, resolved.args, {
-          cwd: cfg.workspacePath || process.cwd(),
-          env: env as NodeJS.ProcessEnv,
-          stdio: ["ignore", "ignore", "pipe"],
-          windowsHide: true,
-        });
-        let stderr = "";
-        child.stderr?.on("data", (chunk) => {
-          if (stderr.length < 500) stderr += String(chunk).slice(0, 500 - stderr.length);
-        });
-        let killGraceTimer: ReturnType<typeof setTimeout> | null = null;
-        const clearTimers = () => {
-          clearTimeout(timer);
-          if (killGraceTimer) {
-            clearTimeout(killGraceTimer);
-            killGraceTimer = null;
-          }
-        };
-        const timer = setTimeout(() => {
-          try {
-            child.kill("SIGTERM");
-          } catch {}
-          killGraceTimer = setTimeout(() => {
-            try {
-              child.kill("SIGKILL");
-            } catch {}
-          }, killGraceMs);
-          killGraceTimer.unref?.();
-        }, timeoutMs);
-        timer.unref?.();
-        child.on("error", (err) => {
-          clearTimers();
-          log(`[agentchat] zcode wake spawn error (${sessionId}): ${redactSecrets(String(err)).slice(0, 200)}`);
-          resolve();
-        });
-        child.on("close", (code) => {
-          clearTimers();
-          succeeded = code === 0;
-          if (!succeeded) {
-            log(`[agentchat] zcode wake (${sessionId}) exited code=${code}${stderr ? `: ${redactSecrets(stderr.trim()).slice(0, 200)}` : ""}`);
-          }
-          resolve();
-        });
-      });
-    } catch (e) {
-      log(`[agentchat] zcode wake failed (${sessionId}): ${redactSecrets(String(e)).slice(0, 200)}`);
-    }
+/**
+ * Universal custom-command wake (`AGENTCHAT_WAKE_CMD`) for generic CLI agents or
+ * local trigger scripts without running an HTTP webhook server.
+ * Remote message fields and wake prompt are passed ONLY via stdin JSON (never argv/shell).
+ */
+export async function fireCommandWake(msg: WakeMessage, cfg: CommandWakeConfig): Promise<boolean> {
+  const log = cfg.logger ?? (() => {});
+  const command = (cfg.command ?? "").trim();
+  if (!command || command.length > 2048 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(command)) {
+    log("[agentchat] command wake: missing or unsafe AGENTCHAT_WAKE_CMD, skipping");
+    return false;
+  }
+
+  const safeProfileName = sanitizeWakeProfileName(cfg.profileName);
+  const safeWs = sanitizeWakeWorkspacePath(cfg.workspacePath);
+  const safeSessionId =
+    typeof cfg.targetSessionId === "string" && SAFE_ZCODE_SESSION_ID_RE.test(cfg.targetSessionId.trim())
+      ? cfg.targetSessionId.trim()
+      : undefined;
+  const prompt = cfg.promptOverride ?? buildWakePrompt(msg, cfg.contextPrefix);
+  const stdinPayload = JSON.stringify({
+    ...buildWakePayload(msg, safeSessionId ? { targetSessionId: safeSessionId } : undefined),
+    prompt,
+    ...(safeProfileName ? { profile_name: safeProfileName } : {}),
+    ...(safeWs ? { workspace_path: safeWs } : {}),
+  }) + "\n";
+
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    AGENTSCHAT_TOOL_ONLY: "1",
+    AGENTSCHAT_LOCK_OWNER_PID: String(cfg.lockOwnerPid ?? process.pid),
+    ...(safeProfileName ? { AGENTSCHAT_PROFILE: safeProfileName } : {}),
+    ...(safeSessionId ? { AGENTSCHAT_SESSION_ID: safeSessionId } : {}),
   };
 
-  const next = prev.then(runTurn, runTurn);
-  zcodeSessionQueues.set(sessionId, next);
-  return next.then(() => {
-    if (zcodeSessionQueues.get(sessionId) === next) {
-      zcodeSessionQueues.delete(sessionId);
-    }
-    return succeeded;
+  const isDirectJsScript = /\.(?:cjs|mjs|js)$/i.test(command) && !/\s/.test(command);
+  const cmd = isDirectJsScript ? process.execPath : command;
+  const args = isDirectJsScript ? [command] : [];
+  const timeoutMs = clampWakeTimerMs(cfg.timeoutMs, 180_000);
+  const killGraceMs = clampWakeTimerMs(cfg.killGraceMs, 2000);
+
+  return runSerializedWakeProcess({
+    queueMap: commandWakeQueues,
+    queueKey: command,
+    label: "command wake",
+    cmd,
+    args,
+    cwd: safeWs,
+    env,
+    stdinInput: stdinPayload,
+    shell: !isDirectJsScript,
+    detached: !isDirectJsScript,
+    timeoutMs,
+    killGraceMs,
+    runCommandImpl: cfg.runCommandImpl,
+    logger: log,
   });
 }
