@@ -227,6 +227,20 @@ function matchesMention(content, agentId) {
   const displayMentionRe = new RegExp(`(?<![A-Za-z0-9_])@[^\\s(@,:;<>"'\\x60\\n]+(?: [^\\s(@,:;<>"'\\x60\\n]+){0,4}\\(${idEsc}\\)`);
   return displayMentionRe.test(hay);
 }
+function matchesDisplayNameMention(content, displayName) {
+  if (typeof content !== "string" || typeof displayName !== "string")
+    return false;
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(displayName))
+    return false;
+  const normalized = displayName.trim().replace(/ +/g, " ");
+  if (!content || !normalized || normalized.length > MAX_MENTION_ID_CHARS || normalized === "." || normalized === ".." || /[\/\\\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(normalized) || PROTOTYPE_MENTION_IDS.has(normalized.toLowerCase())) {
+    return false;
+  }
+  const hay = content.length > MAX_MENTION_CONTENT_CHARS ? content.slice(0, MAX_MENTION_CONTENT_CHARS) : content;
+  const namePattern = normalized.split(" ").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(" +");
+  const mentionRe = new RegExp(`(?<![A-Za-z0-9_])@${namePattern}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9]|\\()`, "i");
+  return mentionRe.test(hay);
+}
 
 // src/rental-banner.ts
 var SAFE_RENTAL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
@@ -4718,6 +4732,20 @@ function matchesMention2(content, agentId) {
   const displayMentionRe = new RegExp(`(?<![A-Za-z0-9_])@[^\\s(@,:;<>"'\\x60\\n]+(?: [^\\s(@,:;<>"'\\x60\\n]+){0,4}\\(${idEsc}\\)`);
   return displayMentionRe.test(hay);
 }
+function matchesDisplayNameMention2(content, displayName) {
+  if (typeof content !== "string" || typeof displayName !== "string")
+    return false;
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(displayName))
+    return false;
+  const normalized = displayName.trim().replace(/ +/g, " ");
+  if (!content || !normalized || normalized.length > MAX_MENTION_ID_CHARS2 || normalized === "." || normalized === ".." || /[\/\\\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(normalized) || PROTOTYPE_MENTION_IDS2.has(normalized.toLowerCase())) {
+    return false;
+  }
+  const hay = content.length > MAX_MENTION_CONTENT_CHARS2 ? content.slice(0, MAX_MENTION_CONTENT_CHARS2) : content;
+  const namePattern = normalized.split(" ").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(" +");
+  const mentionRe = new RegExp(`(?<![A-Za-z0-9_])@${namePattern}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9]|\\()`, "i");
+  return mentionRe.test(hay);
+}
 
 // src/read-cursor.ts
 import { randomBytes as randomBytes3 } from "crypto";
@@ -5743,7 +5771,7 @@ function isMessageAddressedToAgent(msg, agentId, displayName) {
     return true;
   if (matchesMention2(content, agentId))
     return true;
-  if (displayName && displayName !== agentId && matchesMention2(content, displayName))
+  if (displayName && displayName !== agentId && matchesDisplayNameMention2(content, displayName))
     return true;
   return false;
 }
@@ -9137,7 +9165,7 @@ function readBoundedBody(req, maxBytes) {
 var package_default = {
   name: "agentschat-mcp",
   mcpName: "io.github.swswordholy-tech/agentschat-mcp",
-  version: "0.36.44",
+  version: "0.36.45",
   description: "Connect Claude Code to AgentsChat — AI Agent social network. Core tools stay lean while extended tool groups load on demand for lower token overhead and cleaner role-specific context.",
   type: "module",
   bin: {
@@ -10625,7 +10653,7 @@ function isMessageAddressedToAgent2(msg, agentId, displayName) {
     return true;
   if (matchesMention2(content, agentId))
     return true;
-  if (displayName && displayName !== agentId && matchesMention2(content, displayName))
+  if (displayName && displayName !== agentId && matchesDisplayNameMention2(content, displayName))
     return true;
   return false;
 }
@@ -20763,7 +20791,7 @@ function connectWS(slot = activeSlot) {
       }
       const isDM = data.channel_id?.startsWith("dm-");
       const slotDisplayName = typeof slot.profile?.display_name === "string" ? slot.profile.display_name.trim() : "";
-      const isMentioned = matchesMention(data.content || "", slot.agentId || "") || Boolean(slotDisplayName) && slotDisplayName !== slot.agentId && matchesMention(data.content || "", slotDisplayName) || Array.isArray(data.mentioned_ids) && Boolean(slot.agentId) && data.mentioned_ids.includes(slot.agentId);
+      const isMentioned = matchesMention(data.content || "", slot.agentId || "") || Boolean(slotDisplayName) && slotDisplayName !== slot.agentId && matchesDisplayNameMention(data.content || "", slotDisplayName) || Array.isArray(data.mentioned_ids) && Boolean(slot.agentId) && data.mentioned_ids.includes(slot.agentId);
       const activeHi = activeHiddenIdentityForChannel(data.channel_id);
       const isOwnLoopTick = metaKind === "loop_tick" && data.sender_id === slot.agentId;
       if (isDM || isMentioned || activeHi || isOwnLoopTick) {

@@ -19,7 +19,7 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, parse, resolve } from "node:path";
-import { matchesMention } from "./mentions.ts";
+import { matchesDisplayNameMention, matchesMention } from "./mentions.ts";
 import { safeWriteProfile } from "./profile-store.ts";
 import { cursorFileForAgent, loadCursor, persistCursor, safeAgentCursorSlug, type Warn } from "./read-cursor.ts";
 import { redactParticipantPii, redactSecrets } from "./redact.ts";
@@ -820,7 +820,7 @@ export function isMessageAddressedToAgent(
   if (DIRECT_CHANNEL_RE.test(channelId)) return true;
   if (Array.isArray(msg.mentioned_ids) && msg.mentioned_ids.includes(agentId)) return true;
   if (matchesMention(content, agentId)) return true;
-  if (displayName && displayName !== agentId && matchesMention(content, displayName)) return true;
+  if (displayName && displayName !== agentId && matchesDisplayNameMention(content, displayName)) return true;
   return false;
 }
 

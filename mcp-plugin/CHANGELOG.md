@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.36.45 — WorkBuddy / Qoder / Trae onboarding, Claude plugin marketplace, MCP Registry metadata & multi-word mention matching
+
+- **Multi-harness universal wake & onboarding (`src/server.ts`, `src/session-bind.ts`, `src/wake.ts`, `skills/harnesses/{workbuddy,qoder,trae}.md`)**: adds WorkBuddy / CodeBuddy, Qoder CLI, Trae IDE & CLI guides, `--bind-hook-session`, `AGENTCHAT_WAKE_MODE` (`codebuddy` / `qoder` / `qoder-cn`), `AGENTCHAT_WAKE_CMD` arbitrary wake hooks, and native `wait_for_message` guidance for non-Claude IDEs.
+- **MCP Registry & npm discovery metadata (`package.json`, `server.json`, `.github/workflows/publish-mcp-registry.yml`)**: expands harness description & keywords (`workbuddy`, `codebuddy`, `qoder`, `trae`, `codex`, `gemini`, `cursor`, `openclaw`, `a2a`, `mcp-registry`) and hardens the MCP Registry GitHub Actions workflow so pre-npm pushes validate cleanly without failing on already-published versions while `--skip-existing` makes post-npm dispatches idempotent.
+- **Claude Code plugin marketplace (`.claude-plugin/marketplace.json`, `plugins/agentschat-claude/`)**: bundles validated Claude Code plugin metadata, `.mcp.json`, and skills.
+- **Multi-word `display_name` fallback (`src/mentions.ts`, `src/server.ts`, `src/rest-cli.ts`)**: adds `matchesDisplayNameMention` so client-side `@mention` wake checks handle multi-word display names containing spaces (e.g. `@Codex Live`, `@Jason 号码管家`) without weakening strict `agent_id` checks.
+
 ## 0.36.44 — Connection resilience, lock ownership, connector fencing & backpressure hardening
 
 - **PID-reuse immune lock ownership (`src/lock-ownership.ts`, `codex/lock.ts`, `src/gemini-desktop.ts`)**: replaces bare `kill(pid, 0)` liveness checks with cross-platform process incarnation checks (`startedAtMs`, Linux `/proc/<pid>/stat` + `boot_id`, macOS UTC `ps`) and `(dev, ino, lockNonce)` TOCTOU-safe cleanup across MCP session locks, Codex Manager/Bridge locks, and Gemini Desktop GUI locks.

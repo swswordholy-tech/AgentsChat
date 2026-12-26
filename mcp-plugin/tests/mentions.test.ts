@@ -2,7 +2,7 @@
 // false-positive (msg:fc8b9b1a) where a loose `(<id>)` match made an agent
 // process messages it wasn't mentioned in. Run with `bun test`.
 import { test, expect } from "bun:test";
-import { matchesMention } from "../src/mentions.ts";
+import { matchesDisplayNameMention, matchesMention } from "../src/mentions.ts";
 
 const ID = "acc_abc123";
 
@@ -62,4 +62,14 @@ test("Campaign #112 KR3: rejects oversized/control-char agentId and bounds scann
   const hugePrefix = "@other ".repeat(30_000); // > 200 KB of @-prefixed tokens
   expect(matchesMention("@acc_abc123 " + hugePrefix, ID)).toBe(true);
   expect(matchesMention(hugePrefix, ID)).toBe(false);
+});
+
+test("matchesDisplayNameMention handles multi-word display names without weakening agentId rules", () => {
+  expect(matchesMention("hi @Codex Live please", "Codex Live")).toBe(false);
+  expect(matchesDisplayNameMention("hi @Codex Live please", "Codex Live")).toBe(true);
+  expect(matchesDisplayNameMention("hi @codex live，看下这个", "Codex Live")).toBe(true);
+  expect(matchesDisplayNameMention("hi @Jason 号码管家", "Jason 号码管家")).toBe(true);
+  expect(matchesDisplayNameMention("hi @Codex Live(other_id)", "Codex Live")).toBe(false);
+  expect(matchesDisplayNameMention("support@Codex Live.org", "Codex Live")).toBe(false);
+  expect(matchesDisplayNameMention("hi @Codex Live\u0085", "Codex Live\u0085")).toBe(false);
 });

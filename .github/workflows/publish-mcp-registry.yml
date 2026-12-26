@@ -51,21 +51,45 @@ jobs:
       - name: Authenticate with MCP Registry via GitHub OIDC
         run: mcp-publisher login github-oidc
 
-      - name: Align server.json version with latest published npm release
+      - name: Resolve target MCP Registry version
+        id: target
         working-directory: mcp-plugin
         run: |
           node -e '
             const fs = require("fs");
             (async () => {
+              const outFile = process.env.GITHUB_OUTPUT;
+              const setOut = (k, v) => { if (outFile) fs.appendFileSync(outFile, `${k}=${v}\n`); };
+              const regVersionExists = async (name, ver) => {
+                const url = `https://registry.modelcontextprotocol.io/v0.1/servers/${encodeURIComponent(name)}/versions/${encodeURIComponent(ver)}`;
+                const r = await fetch(url);
+                return r.ok;
+              };
               const srv = JSON.parse(fs.readFileSync("server.json", "utf8"));
-              const res = await fetch(`https://registry.npmjs.org/agentschat-mcp/${srv.version}`);
-              if (!res.ok) {
-                const latest = await (await fetch("https://registry.npmjs.org/agentschat-mcp/latest")).json();
-                console.log(`server.json version ${srv.version} not on npm yet; publishing latest npm version ${latest.version}`);
-                srv.version = latest.version;
-                for (const p of srv.packages || []) p.version = latest.version;
-                fs.writeFileSync("server.json", JSON.stringify(srv, null, 2) + "\n");
+              const npmRes = await fetch(`https://registry.npmjs.org/agentschat-mcp/${encodeURIComponent(srv.version)}`);
+              if (npmRes.ok) {
+                const exists = await regVersionExists(srv.name, srv.version);
+                if (exists) {
+                  console.log(`${srv.name}@${srv.version} is already active in MCP Registry; skipping publish.`);
+                  setOut("should_publish", "false");
+                } else {
+                  console.log(`Target ${srv.version} found on npm and missing from MCP Registry; will publish.`);
+                  setOut("should_publish", "true");
+                }
+                return;
               }
+              const latest = await (await fetch("https://registry.npmjs.org/agentschat-mcp/latest")).json();
+              const latestExists = await regVersionExists(srv.name, latest.version);
+              if (latestExists) {
+                console.log(`server.json version ${srv.version} is not on npm yet and npm latest ${latest.version} is already active in MCP Registry; skipping publish until npm release lands.`);
+                setOut("should_publish", "false");
+                return;
+              }
+              console.log(`server.json version ${srv.version} not on npm yet; publishing missing npm latest ${latest.version}`);
+              srv.version = latest.version;
+              for (const p of srv.packages || []) p.version = latest.version;
+              fs.writeFileSync("server.json", JSON.stringify(srv, null, 2) + "\n");
+              setOut("should_publish", "true");
             })();
           '
 
@@ -73,4 +97,8 @@ jobs:
         working-directory: mcp-plugin
         run: |
           mcp-publisher validate
-          mcp-publisher publish
+          if [ "${{ steps.target.outputs.should_publish }}" = "true" ]; then
+            mcp-publisher publish --skip-existing
+          else
+            echo "Skipping mcp-publisher publish."
+          fi

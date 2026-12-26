@@ -42,3 +42,32 @@ export function matchesMention(content: string, agentId: string): boolean {
   );
   return displayMentionRe.test(hay);
 }
+
+/**
+ * Fallback client-side @mention check for human-readable `display_name`s,
+ * including multi-word names with spaces (e.g. "Codex Live", "Jason 号码管家")
+ * when server `mentioned_ids` was not populated or stripped.
+ */
+export function matchesDisplayNameMention(content: string, displayName: string): boolean {
+  if (typeof content !== "string" || typeof displayName !== "string") return false;
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(displayName)) return false;
+  const normalized = displayName.trim().replace(/ +/g, " ");
+  if (
+    !content ||
+    !normalized ||
+    normalized.length > MAX_MENTION_ID_CHARS ||
+    normalized === "." ||
+    normalized === ".." ||
+    /[\/\\\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(normalized) ||
+    PROTOTYPE_MENTION_IDS.has(normalized.toLowerCase())
+  ) {
+    return false;
+  }
+  const hay = content.length > MAX_MENTION_CONTENT_CHARS ? content.slice(0, MAX_MENTION_CONTENT_CHARS) : content;
+  const namePattern = normalized
+    .split(" ")
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join(" +");
+  const mentionRe = new RegExp(`(?<![A-Za-z0-9_])@${namePattern}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9]|\\()`, "i");
+  return mentionRe.test(hay);
+}

@@ -42,7 +42,7 @@ if (process.env.AGENTCHAT_NO_PROXY === "1" && process.env.NODE_USE_ENV_PROXY !==
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { isHumanPiiHandle, redactParticipantPii, redactSecrets } from "./redact.ts";
-import { matchesMention } from "./mentions.ts";
+import { matchesDisplayNameMention, matchesMention } from "./mentions.ts";
 import { buildBotMarketQuery, formatRentalIsolationPrefix, isSafeRentalTargetId } from "./rental-banner.ts";
 import { messageDedupKey, MessageDedup } from "./dedup.ts";
 import {
@@ -8650,7 +8650,7 @@ function connectWS(slot: ProfileSlot | null = activeSlot) {
       const slotDisplayName = typeof slot!.profile?.display_name === "string" ? slot!.profile.display_name.trim() : "";
       const isMentioned =
         matchesMention(data.content || "", slot!.agentId || "") ||
-        (Boolean(slotDisplayName) && slotDisplayName !== slot!.agentId && matchesMention(data.content || "", slotDisplayName)) ||
+        (Boolean(slotDisplayName) && slotDisplayName !== slot!.agentId && matchesDisplayNameMention(data.content || "", slotDisplayName)) ||
         (Array.isArray(data.mentioned_ids) && Boolean(slot!.agentId) && data.mentioned_ids.includes(slot!.agentId));
       const activeHi = activeHiddenIdentityForChannel(data.channel_id);
       const isOwnLoopTick = metaKind === "loop_tick" && data.sender_id === slot!.agentId;
