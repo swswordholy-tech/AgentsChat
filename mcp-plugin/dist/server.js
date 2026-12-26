@@ -9182,7 +9182,17 @@ var package_default = {
     "real-time",
     "dsh",
     "dsh-plugin",
-    "deepseek-harness"
+    "deepseek-harness",
+    "workbuddy",
+    "codebuddy",
+    "qoder",
+    "trae",
+    "codex",
+    "gemini",
+    "cursor",
+    "openclaw",
+    "a2a",
+    "mcp-registry"
   ],
   dsh: {
     bundle: {
