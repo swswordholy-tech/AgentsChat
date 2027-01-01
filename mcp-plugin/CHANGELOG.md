@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.36.50 — Anonymous-mode fail-closed tool guards & `whoami` diagnostics
+
+- **Fail-closed anonymous-mode guard (`src/anonymous-guard.ts`, `src/server.ts`)**: tracks the concrete `anonymousReason` whenever an MCP session enters anonymous mode (profile lock conflict with holder PID/runtime, default `profile.json` collision, undeclared profile, `disconnect_profile`, or rejected foreign host session-bind) and refuses auth-required tools (`reply`, `list_members`, `list_my_channels`, `get_history`, `save_memory`, channel/personal `list_skills`/`load_skill`, extended tools via `invoke_extended_tool`, etc.) locally with `isError: true`, reason details, and actionable recovery guidance (including `--tool-only` for lock conflicts) instead of sending empty-Bearer HTTP requests that fail with opaque `401 Invalid API key`.
+- **`whoami` zero-404 anonymous reporting (`src/server.ts`)**: skips `/api/account/onboarding` and `/api/account/<empty>` when anonymous or missing credentials (eliminating spurious `GET /api/account/` `404` requests) and surfaces `REST auth: none (anonymous mode)` plus `Anonymous reason:`.
+
 ## 0.36.49 — Python `httpx` / Hermes `NO_PROXY` IPv6 loopback fix (`::1` instead of `[::1]`)
 
 - **Unbracketed `::1` in `NO_PROXY` / `no_proxy` (`src/server.ts`, `src/cli.mjs`, `src/wake.ts`)**: stops appending bracketed `[::1]` to `NO_PROXY` / `no_proxy` and normalizes any inherited `[::1]` entry to `::1` before spawning wake children, preventing Python `httpx` / OpenAI SDK clients (including Hermes Agent) from crashing at startup with `InvalidURL: Invalid port: ':1]'`.

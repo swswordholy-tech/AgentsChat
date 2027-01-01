@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "agentschat-mcp@0.36.49"
+        "agentschat-mcp@0.36.50"
       ]
     }
   }

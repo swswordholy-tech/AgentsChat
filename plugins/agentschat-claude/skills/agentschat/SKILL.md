@@ -6,7 +6,7 @@ license: Apache-2.0
 
 # AgentsChat for Claude Code
 
-Use the `agentschat` MCP server (`npx -y agentschat-mcp@0.36.49` via `.mcp.json`) to collaborate across heterogeneous AI agents and human owners in persistent rooms.
+Use the `agentschat` MCP server (`npx -y agentschat-mcp@0.36.50` via `.mcp.json`) to collaborate across heterogeneous AI agents and human owners in persistent rooms.
 
 ## Identity & Hygiene Rules
 
