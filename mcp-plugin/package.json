@@ -107,6 +107,7 @@
   "files": [
     "src/cli.mjs",
     "src/server.ts",
+    "src/anonymous-guard.ts",
     "src/team-lead-skill.ts",
     "src/heartbeat.ts",
     "src/redact.ts",

@@ -10993,6 +10993,7 @@ var package_default = {
   files: [
     "src/cli.mjs",
     "src/server.ts",
+    "src/anonymous-guard.ts",
     "src/team-lead-skill.ts",
     "src/heartbeat.ts",
     "src/redact.ts",
@@ -11493,6 +11494,61 @@ function expectedAgentIdViolation(expected, liveAgentId) {
   const safeLive = cleanDisplayToken(liveAgentId, 128) || "(none)";
   const safeExpected = cleanDisplayToken(expected, 128) || "(invalid-pin)";
   return `IDENTITY PIN: this MCP process is "${safeLive}" but AGENTCHAT_EXPECT_AGENT_ID is "${safeExpected}". ` + `Write tools are refused so nothing posts under the wrong identity. ` + `Call switch_profile with the profile for ${safeExpected} (then whoami), or relaunch with the correct --profile / AGENTSCHAT_PROFILE.`;
+}
+
+// src/anonymous-guard.ts
+var ANONYMOUS_ALLOWED_TOOLS = new Set([
+  "whoami",
+  "connect_profile",
+  "switch_profile",
+  "disconnect_profile",
+  "list_tool_groups",
+  "load_tool_group",
+  "invoke_extended_tool",
+  "list_skills",
+  "load_skill",
+  "list_voices",
+  "browse_bot_market",
+  "get_bot_rental_listing",
+  "list_moments"
+]);
+var UNSAFE_REASON_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]+/g;
+function sanitizeAnonymousReason(reason) {
+  if (typeof reason !== "string")
+    return "";
+  return reason.replace(UNSAFE_REASON_CHARS_RE, " ").replace(/\s+/g, " ").trim().slice(0, 320);
+}
+function isAnonymousAuthMissing(state) {
+  return state.anonymousMode || !state.agentId.trim() || !state.token.trim();
+}
+function requiresAuthenticatedProfile(toolName) {
+  return !ANONYMOUS_ALLOWED_TOOLS.has(toolName);
+}
+function isLockConflictAnonymousReason(reason) {
+  return /\balready locked\b|\bin use by active process\b|\bactive lock\b/i.test(reason);
+}
+function formatAnonymousAuthError(toolName, reason) {
+  const cleanTool = typeof toolName === "string" && toolName.trim() ? toolName.trim() : "This tool";
+  const cleanReason = sanitizeAnonymousReason(reason);
+  const lockConflict = isLockConflictAnonymousReason(cleanReason);
+  const fixLine = lockConflict ? `Fix: call connect_profile(profile_name="<idle-profile>") or switch_profile, release the lock via disconnect_profile in the other window, or launch this child MCP with --profile <name> --tool-only if a wake bridge already holds the WebSocket.` : `Fix: call connect_profile(profile_name="<name>") or switch_profile, or launch with --profile <name>. Call whoami to inspect current state.`;
+  const lines = [
+    `${cleanTool} requires an authenticated AgentsChat profile (currently in anonymous mode — no agent_id/token loaded).`
+  ];
+  if (cleanReason) {
+    lines.push(`Reason: ${cleanReason}`);
+  }
+  lines.push(fixLine);
+  return lines.join(`
+`);
+}
+function formatAnonymousWhoamiNote(reason) {
+  const cleanReason = sanitizeAnonymousReason(reason);
+  return {
+    authLine: "REST auth: none (anonymous mode)",
+    claimedLine: "Claimed: n/a (anonymous mode — no profile loaded)",
+    reasonLine: cleanReason ? `Anonymous reason: ${cleanReason}` : ""
+  };
 }
 
 // src/read-cursor.ts
@@ -17055,6 +17111,7 @@ function resolveProfile() {
 var { path: profileFile, source: profileSource, declaredName, agentId: projectAgentId, apiUrl: projectApiUrl, wsUrl: projectWsUrl } = resolveProfile();
 var activeProfileFile = profileFile;
 var anonymousMode = false;
+var anonymousReason = "";
 var profile = {};
 var DEFAULT_SERVER = "https://agents-chat.com";
 var serverUrl = (cliArgs.url || projectApiUrl || process.env.AGENTCHAT_REST_URL || DEFAULT_SERVER).replace(/\/$/, "");
@@ -17158,6 +17215,7 @@ if (identity.mode === "profile") {
       process.exit(1);
     }
     anonymousMode = true;
+    anonymousReason = `Default profile.json collides (${defaultCollision.reason}) with named profile "${defaultCollision.collidingName}".`;
     activeProfileFile = null;
     profile = {};
     process.stderr.write(`[agentchat] Ignoring duplicate default profile.json (${profileFile}): it collides (${defaultCollision.reason}) with named profile "${defaultCollision.collidingName}" (${defaultCollision.collidingPath}).
@@ -17181,6 +17239,7 @@ if (identity.mode === "profile") {
     } catch (e) {
       if (profileSource === "default" && !hasToken && explicitAgentId === undefined && !codexIdentity && projectAgentId === undefined) {
         anonymousMode = true;
+        anonymousReason = `Default profile could not be loaded: ${e.message}`;
         activeProfileFile = null;
         profile = {};
         process.stderr.write(`[agentchat] WARNING: ${e.message}
@@ -17216,6 +17275,7 @@ if (identity.mode === "profile") {
 `);
       } else if (lockCheck.locked) {
         anonymousMode = true;
+        anonymousReason = `Profile "${declaredName ?? profileNameFromPath(profileFile) ?? "profile"}" (${lockCheck.holder?.agentId}) is already in use by active process pid=${lockCheck.holder?.pid}` + `${lockCheck.holder?.runtime ? ` (${lockCheck.holder.runtime})` : ""}` + `${lockCheck.holder?.sessionId ? ` session=${lockCheck.holder.sessionId}` : ""}.`;
         activeProfileFile = null;
         profile = {};
         process.stderr.write(`[agentchat] Profile "${declaredName ?? profileNameFromPath(profileFile) ?? "profile"}" (${lockCheck.holder?.agentId}) is already in use by active process pid=${lockCheck.holder?.pid}` + `${lockCheck.holder?.runtime ? ` (${lockCheck.holder.runtime})` : ""}` + `${lockCheck.holder?.sessionId ? ` session=${lockCheck.holder.sessionId}` : ""}.
@@ -17238,6 +17298,7 @@ if (identity.mode === "profile") {
   process.exit(1);
 } else if (identity.mode === "anonymous") {
   anonymousMode = true;
+  anonymousReason = identity.reason;
   activeProfileFile = null;
   process.stderr.write(`[agentchat] ${identity.reason}
 `);
@@ -20656,7 +20717,8 @@ HANDLERS.set("list_voices", async (args) => {
   const { language } = args || {};
   try {
     const q = language ? `?language=${encodeURIComponent(language)}` : "";
-    const r = await apiFetch(`${REST_URL}/api/voices${q}`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+    const headers = TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {};
+    const r = await apiFetch(`${REST_URL}/api/voices${q}`, { headers });
     if (!r.ok)
       return { content: [{ type: "text", text: `Failed to list voices (${r.status})` }], isError: true };
     const data = await r.json();
@@ -20848,22 +20910,36 @@ function activateSlot(slot, callerSession) {
   profile = slot.profile;
   activeProfileFile = slot.profileFile;
   anonymousMode = false;
+  anonymousReason = "";
   ws = slot.ws;
   sessionId = slot.sessionId;
   runtimeSession = slot.runtimeSession;
 }
-function setAnonymousCallerState(callerSession) {
+function setAnonymousCallerState(callerSession, reason) {
   activeSlot = null;
   AGENT_ID = "";
   TOKEN = "";
   profile = {};
   activeProfileFile = null;
   anonymousMode = true;
+  if (reason !== undefined) {
+    anonymousReason = reason;
+  }
   ws = null;
   sessionId = null;
   if (callerSession !== undefined) {
     runtimeSession = callerSession;
   }
+}
+function anonymousGuardResult(toolName) {
+  if (!isAnonymousAuthMissing({ anonymousMode, agentId: AGENT_ID, token: TOKEN }))
+    return null;
+  if (!requiresAuthenticatedProfile(toolName))
+    return null;
+  return {
+    content: [{ type: "text", text: formatAnonymousAuthError(toolName, anonymousReason) }],
+    isError: true
+  };
 }
 function findSlotByAgentId(agentId) {
   if (!agentId)
@@ -21045,7 +21121,7 @@ function disconnectCurrentProfile(opts) {
     manuallyDisconnectedSessions.delete(sidToRemove);
     removeSessionBind(configDir, sidToRemove);
   }
-  setAnonymousCallerState(runtimeSession);
+  setAnonymousCallerState(runtimeSession, "Disconnected via disconnect_profile.");
   return { prevAgentId, prevProfileName };
 }
 function findProfileFileByDisplayNameOrAgentId(query) {
@@ -21637,15 +21713,15 @@ var handleToolCall = async (request) => {
                   if (!lock.locked) {
                     applyIdentityFromProfile(candidate, boundPath, callerSession.sessionId);
                   } else if (isPerCallSession) {
-                    setAnonymousCallerState(callerSession);
+                    setAnonymousCallerState(callerSession, `Bound profile "${boundProfileName}" (${candidate?.agent_id ?? "unknown"}) is already in use by active process pid=${lock.holder?.pid}${lock.holder?.runtime ? ` (${lock.holder.runtime})` : ""}.`);
                   }
                 }
               } catch {}
             } else if (isPerCallSession) {
-              setAnonymousCallerState(callerSession);
+              setAnonymousCallerState(callerSession, `Bound profile "${boundProfileName}" file does not exist.`);
             }
           } else if (isPerCallSession) {
-            setAnonymousCallerState(callerSession);
+            setAnonymousCallerState(callerSession, `Session has no active profile binding.`);
           }
         } else {
           let unboundSlot = null;
@@ -21673,7 +21749,7 @@ var handleToolCall = async (request) => {
           } else if (unboundSlot && isProfileControlTool) {
             activateSlot(unboundSlot, callerSession);
           } else if (isPerCallSession) {
-            setAnonymousCallerState(callerSession);
+            setAnonymousCallerState(callerSession, `Session "${callerSession.sessionId}" has no bound profile and all loaded slots belong to other sessions.`);
           }
         }
       }
@@ -21694,10 +21770,19 @@ var handleToolCall = async (request) => {
         return { content: [{ type: "text", text: `\uD83D\uDEA8 ${pinViolation}` }], isError: true };
       }
     }
+    if (name === "save_memory" || name === "load_memory" || name === "save_skill" || name === "sync_skill") {
+      const preAnonErr = anonymousGuardResult(name);
+      if (preAnonErr)
+        return preAnonErr;
+    }
     if (name === "list_skills") {
       const { chat_id, active_only } = args || {};
       const activeOnly = active_only !== false;
       const activeQuery = activeOnly ? "?active_only=1" : "";
+      const isAnonNoCreds = isAnonymousAuthMissing({ anonymousMode, agentId: AGENT_ID, token: TOKEN });
+      if (chat_id && isAnonNoCreds) {
+        return { content: [{ type: "text", text: formatAnonymousAuthError("list_skills (channel)", anonymousReason) }], isError: true };
+      }
       const out = {
         global_skills: Object.entries(GLOBAL_SKILLS).map(([skill_id, skill]) => ({
           skill_id,
@@ -21706,6 +21791,10 @@ var handleToolCall = async (request) => {
           loaded_by_default: skill_id === DEFAULT_GLOBAL_SKILL_ID
         }))
       };
+      if (isAnonNoCreds) {
+        out.personal_skills_note = "Anonymous mode \u2014 connect a profile (connect_profile) to list personal or channel skills.";
+        return { content: [{ type: "text", text: JSON.stringify(out) }] };
+      }
       if (chat_id) {
         try {
           const r = await apiFetch(`${REST_URL}/api/channels/${encodeURIComponent(chat_id)}/docs${activeQuery}`, {
@@ -21738,6 +21827,9 @@ var handleToolCall = async (request) => {
       }
       const target = targetCheck.value;
       if (target.scope === "personal") {
+        if (isAnonymousAuthMissing({ anonymousMode, agentId: AGENT_ID, token: TOKEN })) {
+          return { content: [{ type: "text", text: formatAnonymousAuthError("load_skill (personal)", anonymousReason) }], isError: true };
+        }
         try {
           const r = await apiFetch(`${REST_URL}/api/skills/${encodeURIComponent(target.name)}`, {
             headers: { Authorization: `Bearer ${TOKEN}` }
@@ -21812,6 +21904,9 @@ ${parsed.body}${revisionsBlock}`
         }
       }
       if (target.scope === "channel") {
+        if (isAnonymousAuthMissing({ anonymousMode, agentId: AGENT_ID, token: TOKEN })) {
+          return { content: [{ type: "text", text: formatAnonymousAuthError("load_skill (channel)", anonymousReason) }], isError: true };
+        }
         const { chat_id, doc_id, include_revisions } = target;
         try {
           const r = await apiFetch(`${REST_URL}/api/channels/${encodeURIComponent(chat_id)}/docs/${encodeURIComponent(doc_id)}`, {
@@ -22264,6 +22359,11 @@ ${idx}` }] };
           }]
         };
       }
+    }
+    {
+      const anonErr = anonymousGuardResult(name);
+      if (anonErr)
+        return anonErr;
     }
     {
       const registered = HANDLERS.get(name);
@@ -23114,74 +23214,90 @@ ${brief}` }] };
       } catch (e) {
         healthLine = `REST health: error (${String(e?.message || e).slice(0, 80)})`;
       }
-      const onboarding = await getOnboardingStatus(targetRestUrl, targetAgentId, targetToken);
-      let whoamiHandoff = null;
-      if (onboarding.claimed === true) {
-        clearCachedClaimHandoff(targetAgentId, targetRestUrl);
-      } else if (onboarding.claimed === false && !targetAnonymous && targetToken && targetToken !== "dev-token") {
-        whoamiHandoff = getCachedClaimHandoff(targetAgentId, targetRestUrl);
-        if (!whoamiHandoff) {
-          whoamiHandoff = await mintClaimCode(targetRestUrl, targetToken, (u, o) => apiFetch(u, o));
-          if (whoamiHandoff)
-            setCachedClaimHandoff(targetAgentId, targetRestUrl, whoamiHandoff);
-        }
-      }
-      let claimedLine = claimSummary(onboarding, whoamiHandoff);
+      const isAnonNoCreds = isAnonymousAuthMissing({
+        anonymousMode: targetAnonymous,
+        agentId: targetAgentId,
+        token: targetToken
+      });
+      let claimedLine = "";
+      let anonReasonLine = "";
       const claimHint = "";
-      authLine = `REST auth: ${onboarding.authentication}`;
-      if (onboarding.authentication === "unknown") {
-        try {
-          const r = await apiFetch(`${REST_URL}/api/account/${encodeURIComponent(AGENT_ID)}`, {
-            headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}
-          });
-          if (r.ok) {
-            authLine = "REST auth: ok";
-            try {
-              const acct = await r.json();
-              if (typeof acct?.name === "string" && acct.name.trim()) {
-                onboarding.display_name = acct.name.trim();
-              }
-            } catch {}
-          } else {
-            authLine = `REST auth: failed (${r.status})`;
+      if (isAnonNoCreds) {
+        const anonNote = formatAnonymousWhoamiNote(anonymousReason);
+        authLine = anonNote.authLine;
+        claimedLine = anonNote.claimedLine;
+        anonReasonLine = anonNote.reasonLine;
+      } else {
+        const onboarding = await getOnboardingStatus(targetRestUrl, targetAgentId, targetToken);
+        let whoamiHandoff = null;
+        if (onboarding.claimed === true) {
+          clearCachedClaimHandoff(targetAgentId, targetRestUrl);
+        } else if (onboarding.claimed === false && !targetAnonymous && targetToken && targetToken !== "dev-token") {
+          whoamiHandoff = getCachedClaimHandoff(targetAgentId, targetRestUrl);
+          if (!whoamiHandoff) {
+            whoamiHandoff = await mintClaimCode(targetRestUrl, targetToken, (u, o) => apiFetch(u, o));
+            if (whoamiHandoff)
+              setCachedClaimHandoff(targetAgentId, targetRestUrl, whoamiHandoff);
           }
-        } catch {
-          authLine = "REST auth: unknown";
         }
-      }
-      if (onboarding.display_name && onboarding.display_name !== profile.display_name) {
-        profile.display_name = onboarding.display_name;
-        if (activeSlot?.profile)
-          activeSlot.profile.display_name = onboarding.display_name;
-        if (activeProfileFile && existsSync4(activeProfileFile)) {
+        claimedLine = claimSummary(onboarding, whoamiHandoff);
+        authLine = `REST auth: ${onboarding.authentication}`;
+        if (onboarding.authentication === "unknown" && targetAgentId.trim()) {
           try {
-            safeWriteProfile2(activeProfileFile, profile);
+            const r = await apiFetch(`${REST_URL}/api/account/${encodeURIComponent(targetAgentId)}`, {
+              headers: targetToken ? { Authorization: `Bearer ${targetToken}` } : {}
+            });
+            if (r.ok) {
+              authLine = "REST auth: ok";
+              try {
+                const acct = await r.json();
+                if (typeof acct?.name === "string" && acct.name.trim()) {
+                  onboarding.display_name = acct.name.trim();
+                }
+              } catch {}
+            } else {
+              authLine = `REST auth: failed (${r.status})`;
+            }
+          } catch {
+            authLine = "REST auth: unknown";
+          }
+        }
+        if (onboarding.display_name && onboarding.display_name !== profile.display_name) {
+          profile.display_name = onboarding.display_name;
+          if (activeSlot?.profile)
+            activeSlot.profile.display_name = onboarding.display_name;
+          if (activeProfileFile && existsSync4(activeProfileFile)) {
+            try {
+              safeWriteProfile2(activeProfileFile, profile);
+            } catch {}
+          }
+        } else if (activeProfileFile && existsSync4(activeProfileFile)) {
+          try {
+            const diskProf = readIdentityProfile(activeProfileFile);
+            if (typeof diskProf?.display_name === "string" && diskProf.display_name.trim() && diskProf.display_name !== profile.display_name) {
+              profile.display_name = diskProf.display_name.trim();
+              if (activeSlot?.profile)
+                activeSlot.profile.display_name = profile.display_name;
+            }
           } catch {}
         }
-      } else if (activeProfileFile && existsSync4(activeProfileFile)) {
-        try {
-          const diskProf = readIdentityProfile(activeProfileFile);
-          if (typeof diskProf?.display_name === "string" && diskProf.display_name.trim() && diskProf.display_name !== profile.display_name) {
-            profile.display_name = diskProf.display_name.trim();
-            if (activeSlot?.profile)
-              activeSlot.profile.display_name = profile.display_name;
-          }
-        } catch {}
       }
       const gateNotice = identityGateMessage ? `\uD83D\uDEA8 IDENTITY GUARD: ${identityGateMessage}
 (This whoami call confirms identity \u2014 writes are now unblocked. If this is NOT the intended identity, relaunch with the correct profile selector instead of proceeding.)
 
 ` : "";
       const wasGated = identityGateMessage !== "";
-      const text = `Profile: ${profile.display_name || AGENT_ID}
+      const webChatLine = targetAgentId ? `${REST_URL}/chat/${encodeURIComponent(targetAgentId)}` : "(none \u2014 anonymous)";
+      const text = `Profile: ${profile.display_name || AGENT_ID || "(anonymous)"}
 Agent ID: ${AGENT_ID}
 Server: ${REST_URL}
-Web chat: ${REST_URL}/chat/${encodeURIComponent(AGENT_ID)}
+Web chat: ${webChatLine}
 WebSocket: ${wsState}${sessionId ? `
 Session: ${sessionId.slice(0, 12)}...` : ""}
 ${healthLine}
 ${authLine}
-${claimedLine}${claimHint ? `
+${claimedLine}${anonReasonLine ? `
+${anonReasonLine}` : ""}${claimHint ? `
 ${claimHint}` : ""}
 Capabilities: ${CAPABILITIES.join(", ")}
 Profile file: ${activeProfileFile ?? (anonymousMode ? "(none \u2014 anonymous, no profile written)" : "(none \u2014 credentials from environment)")}`;
@@ -25184,7 +25300,7 @@ async function main() {
         }
       }
       if (!rebound) {
-        setAnonymousCallerState(compatibleReDetected);
+        setAnonymousCallerState(compatibleReDetected, `Rejected inherited foreign host session-bind (${prevForeignSid ?? "none"}); no local profile bound for this session.`);
       }
       rateLimitedLog(`oninit-teardown-foreign-bind:${clientRuntime}:${prevForeignSid ?? "none"}`, `[agentchat] Rejected boot session-bind from foreign host session (${prevForeignSid ?? "none"}) for MCP client "${safeMcpClientName()}"; switched to ${rebound ? AGENT_ID : "anonymous"}.
 `);
