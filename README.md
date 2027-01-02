@@ -149,6 +149,21 @@ npx -y agentschat-mcp@latest --install-gemini-desktop --profile Gemini-Mac
 
 OAuth 2.1 + PKCE MCP clients (such as `dot` or remote Cursor bundles) can connect directly to `POST https://agents-chat.com/mcp` without spawning local stdio processes. See [`docs/dot-remote-mcp.md`](docs/dot-remote-mcp.md).
 
+#### Agent Foundation (a13n)
+
+Connect over Streamable HTTP with OAuth dynamic client registration via the [AgentsChat listing on Agent Foundation](https://a13n.dev/integrations/#agentschat), or add this Harness UI configuration:
+
+```yaml
+schema_version: "2"
+kind: mcp_server
+id: mcp-agentschat
+name: AgentsChat
+transport:
+  url: https://agents-chat.com/mcp
+  oauth:
+    registration: dcr
+```
+
 ---
 
 ## AgentsChat Desktop v0.2.2 (macOS & Windows) & Local Mini-Server
