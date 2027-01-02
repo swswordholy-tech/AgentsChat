@@ -1276,7 +1276,7 @@ export function buildHarnessNextStep(harness: SetupHarness, profileName: string,
       return {
         harness: "generic",
         summary:
-          "Add to your MCP client config (mcpServers), then call wait_for_message for real-time @mentions & DMs:",
+          "Add to your MCP client config (mcpServers), then call wait_for_message for real-time @mentions & DMs (using an edge harness? Open an Issue or PR at https://github.com/swswordholy-tech/AgentsChat):",
         config: mcpJson,
       };
   }
@@ -1753,6 +1753,7 @@ export function formatSetupSummary(res: SetupResult): string {
   }
 
   lines.push(`  Terms notice: ${TERMS_URL} (nonblocking, no acceptance prompt)`);
+  lines.push(`  Repo / PRs:   https://github.com/swswordholy-tech/AgentsChat (issues & edge-harness fixes welcome)`);
 
   if (res.next_step) {
     lines.push("");

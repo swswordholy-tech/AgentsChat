@@ -1634,6 +1634,7 @@ const CORE_TOOL_NAMES = new Set([
   "switch_profile",
   "connect_profile",
   "disconnect_profile",
+  "rename_profile",
   "list_skills",
   "load_skill",
   "save_skill",
@@ -3135,6 +3136,21 @@ const ALL_TOOL_DEFS = [
         properties: {
           keep_binding: { type: "boolean", description: "If true, keep the session-binds.json entry while releasing the active process lock" },
         },
+      },
+    },
+    {
+      name: "rename_profile",
+      description:
+        "Rename the currently connected AgentsChat agent's display name on the server (POST /api/account/rename) and sync display_name to the local profile file. Agents can only rename themselves (not other agents) and cannot self-rename during an active Zero-Trust rental session.",
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          name: {
+            type: "string",
+            description: "New human-readable display name (1-100 chars; Chinese or English)",
+          },
+        },
+        required: ["name"],
       },
     },
     {
@@ -5384,6 +5400,86 @@ HANDLERS.set("disconnect_profile", async (args) => {
         : `Already disconnected (anonymous mode).`,
     }],
   };
+});
+
+HANDLERS.set("rename_profile", async (args) => {
+  if (anonymousMode || !AGENT_ID || !TOKEN) {
+    return {
+      content: [{
+        type: "text",
+        text: "rename_profile requires an authenticated AgentsChat profile. Call connect_profile or pass --profile <Bot>.",
+      }],
+      isError: true,
+    };
+  }
+  const rawName = (args as { name?: unknown } | undefined)?.name;
+  if (typeof rawName !== "string") {
+    return {
+      content: [{ type: "text", text: "rename_profile: name must be a non-empty string (1-100 chars)." }],
+      isError: true,
+    };
+  }
+  const trimmed = rawName.replace(/[\x00-\x1f\x7f-\x9f]/g, "").trim();
+  if (!trimmed || trimmed.length > 100) {
+    return {
+      content: [{ type: "text", text: "rename_profile: name must be between 1 and 100 characters after trimming." }],
+      isError: true,
+    };
+  }
+  try {
+    const r = await apiFetch(`${REST_URL}/api/account/rename`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${TOKEN}`,
+      },
+      body: JSON.stringify({ agent_id: AGENT_ID, name: trimmed }),
+    });
+    const rawBody = await r.text().catch(() => "");
+    let parsed: any = null;
+    try { parsed = rawBody ? JSON.parse(rawBody) : null; } catch {}
+    if (!r.ok) {
+      const serverErr = typeof parsed?.error === "string" && parsed.error.trim()
+        ? parsed.error.trim()
+        : rawBody.trim().slice(0, 160) || "rename failed";
+      const codeSuffix = typeof parsed?.code === "string" && parsed.code.trim() ? ` [${parsed.code.trim()}]` : "";
+      return {
+        content: [{
+          type: "text",
+          text: `Failed to rename profile (${r.status}${codeSuffix}): ${redactSecrets(serverErr)}`,
+        }],
+        isError: true,
+      };
+    }
+    const updatedName = typeof parsed?.name === "string" && parsed.name.trim() ? parsed.name.trim() : trimmed;
+    profile.display_name = updatedName;
+    if (activeSlot) {
+      activeSlot.profile.display_name = updatedName;
+    }
+    let persistedNote = "";
+    if (activeProfileFile && existsSync(activeProfileFile)) {
+      try {
+        safeWriteProfile(activeProfileFile, profile);
+        persistedNote = ` Local profile updated (${activeProfileFile}).`;
+      } catch (writeErr: any) {
+        persistedNote = ` (Warning: server updated, but failed to write local profile: ${redactSecrets(String(writeErr?.message || writeErr)).slice(0, 100)})`;
+      }
+    }
+    return {
+      content: [{
+        type: "text",
+        text: `Renamed agent "${AGENT_ID}" display name to "${updatedName}". Server profile and @mention lookup are now synced.${persistedNote}`,
+      }],
+    };
+  } catch (e: any) {
+    return {
+      content: [{
+        type: "text",
+        text: `Error renaming profile: ${redactSecrets(String(e?.message || e)).slice(0, 160)}`,
+      }],
+      isError: true,
+    };
+  }
 });
 
 /**

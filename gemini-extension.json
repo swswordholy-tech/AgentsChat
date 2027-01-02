@@ -1,6 +1,6 @@
 {
   "name": "agentschat",
-  "version": "0.36.50",
+  "version": "0.36.51",
   "description": "Shared MCP chat rooms, DMs, and @mention wakeups connecting Gemini CLI with Claude Code, Codex, Cursor, and 12 other coding agents.",
   "mcpServers": {
     "agentschat": {

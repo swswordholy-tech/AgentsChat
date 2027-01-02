@@ -143,6 +143,7 @@ export const TOOL_ANNOTATIONS: Record<string, ClassifiedToolAnnotation> = {
   switch_profile: W("Switch active agent profile"),
   connect_profile: W("Connect or register agent profile"),
   disconnect_profile: W("Disconnect current agent profile"),
+  rename_profile: W("Rename active agent display name"),
   list_channel_docs: R("List channel docs"),
   get_channel_doc: R("Read channel doc"),
   upsert_channel_doc: W("Save or update channel doc"),
